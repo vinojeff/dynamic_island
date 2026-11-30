@@ -10,9 +10,6 @@
 
 #![warn(missing_docs)]
 
-pub mod clock;
-pub mod island;
-pub mod media;
-pub mod notice;
-pub mod perf;
-pub mod volume;
+pub mod domain;
+
+pub use domain::*;
