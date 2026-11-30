@@ -44,8 +44,8 @@ use gpui_kit::{
 
 use crate::glass::optics::{self as glass_optics, GlassShape};
 use crate::glass::live as live_glass;
-use crate::pointer::{PointerWatch, ScreenPoint};
-use crate::toasts;
+use crate::platform::pointer::{PointerWatch, ScreenPoint};
+use crate::platform::toasts;
 use crate::glass::wallpaper;
 use rustedge::media::{self, NowPlaying};
 use rustedge::notice::{Content, Notice, Queue};
@@ -1066,7 +1066,7 @@ impl IslandView {
         for handle in cx.windows() {
             handle
                 .update(cx, |_root, window, _cx| {
-                    crate::pointer::set_click_through(window_hwnd(window), through);
+                    crate::platform::pointer::set_click_through(window_hwnd(window), through);
                 })
                 .ok();
         }
@@ -1395,7 +1395,7 @@ impl IslandView {
                 f32::from(event.position.y),
             );
             let through = view.state == IslandState::Line && hover == Hover::Outside;
-            crate::pointer::set_click_through(window_hwnd(window), through);
+            crate::platform::pointer::set_click_through(window_hwnd(window), through);
             if view.drag_origin.is_some() && view.seek_drag.is_none() {
                 schedule_slide(view, cx);
             }
