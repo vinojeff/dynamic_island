@@ -42,11 +42,11 @@ use gpui_kit::{
     Window, div, ease_out_quint,
 };
 
-use crate::glass_optics::{self, GlassShape};
-use crate::live_glass;
+use crate::glass::optics::{self as glass_optics, GlassShape};
+use crate::glass::live as live_glass;
 use crate::pointer::{PointerWatch, ScreenPoint};
 use crate::toasts;
-use crate::wallpaper;
+use crate::glass::wallpaper;
 use rustedge::media::{self, NowPlaying};
 use rustedge::notice::{Content, Notice, Queue};
 use rustedge::perf::{self, PerfHistory};
@@ -57,13 +57,12 @@ use rustedge::volume::{self, Endpoint, VolumeCommand, VolumeState};
 
 /// The liquid-glass paint side: the warped crop, the boot wash, the shadow.
 mod glass;
-mod warp_queue;
 mod chrome;
 mod media_page;
 
 use chrome::{page_arrow_at, paint};
+use crate::glass::queue::{WarpDest, WarpQueue, WarpRequest};
 use media_page::CardClicks;
-use warp_queue::{WarpDest, WarpQueue, WarpRequest};
 
 type Click = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 

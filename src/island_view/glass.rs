@@ -1,6 +1,6 @@
 //! The liquid-glass paint side: everything the shell draws that reads as glass.
 //!
-//! The material itself is the reference shader, ported in [`crate::glass_optics`]
+//! The material itself is the reference shader, ported in [`crate::glass::optics`]
 //! and baked into the wallpaper crop before it reaches GPUI. That leaves this
 //! module deliberately thin:
 //!
@@ -23,8 +23,8 @@ use gpui_kit::{
 
 use rustedge::island;
 
-use crate::glass_optics::{self, GlassShape, Rect};
-use crate::wallpaper;
+use crate::glass::optics::{self as glass_optics, GlassShape, Rect};
+use crate::glass::wallpaper;
 
 /// How long a matching warp takes to blend in over the plain fallback it
 /// replaces.

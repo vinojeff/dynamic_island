@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use crate::glass_optics::GlassShape;
-use crate::wallpaper::RawGlass;
+use crate::glass::optics::GlassShape;
+use crate::glass::wallpaper::RawGlass;
 
 /// Which view slot a warp result may install into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +144,7 @@ impl WarpQueue {
 #[allow(clippy::unwrap_used, reason = "tests assert the precondition themselves")]
 mod tests {
     use super::*;
-    use crate::glass_optics::Rect;
+    use crate::glass::optics::Rect;
 
     fn raw(generation: u64) -> Arc<RawGlass> {
         Arc::new(RawGlass {

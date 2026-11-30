@@ -33,14 +33,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-/// The wallpaper backdrop the liquid glass bends.
-mod wallpaper;
-
-/// The pure refraction math the backdrop is warped with.
-mod glass_optics;
+/// The liquid-glass pipeline: optics, wallpaper, live capture, warp queue.
+mod glass;
 
 mod island_view;
-mod live_glass;
 mod perf_view;
 mod pointer;
 mod theme;
