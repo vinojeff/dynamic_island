@@ -24,9 +24,9 @@ use gpui_kit::{
 use rustedge::island::{self};
 use rustedge::media;
 
-use crate::theme;
+use crate::ui::theme;
 
-use super::{Click, millis_now};
+use crate::ui::view::{Click, millis_now};
 
 /// Card controls. Each closure updates `IslandView` directly.
 pub(super) struct CardClicks {
@@ -323,8 +323,6 @@ fn page_note(heading: &'static str, body: &'static str) -> gpui_kit::Div {
         .child(div().text_size(px(16.0)).child(heading))
         .child(div().mt(px(8.0)).text_size(px(13.0)).child(body))
 }
-
-
 
 pub(super) fn controls<P, L, N>(
     playing: bool,

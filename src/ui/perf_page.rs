@@ -23,7 +23,7 @@ use gpui_kit::{
 
 use rustedge::perf::{self, PerfHistory};
 
-use crate::theme;
+use crate::ui::theme;
 
 /// Performance page: clock on the title row, then CPU, memory, and network.
 pub(crate) fn perf_page(history: &PerfHistory, now_ms: u64) -> gpui_kit::Div {

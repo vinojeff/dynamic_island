@@ -36,10 +36,8 @@
 /// The liquid-glass pipeline: optics, wallpaper, live capture, warp queue.
 mod glass;
 
-mod island_view;
-mod perf_view;
 mod platform;
-mod theme;
+mod ui;
 
 use anyhow::Context as _;
 use gpui_kit::{
@@ -52,7 +50,7 @@ use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, CloseHandle};
 use windows::Win32::System::Threading::CreateMutexExW;
 use windows::core::PCWSTR;
 
-use crate::island_view::IslandView;
+use crate::ui::view::IslandView;
 use crate::platform::tray;
 use crate::platform::window::{
     hide_system_border, logical_f32, logical_f32_i32, logical_pixels, show_without_taskbar,
