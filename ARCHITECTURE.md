@@ -25,7 +25,7 @@ hook thread --ScreenPoint-->  GPUI thread (IslandView)  --VolumeCommand--> volum
 tray thread --Command------>       |  <----CropSpec---- WGC thread
        ^                           |  ---LiveFrame------> WGC thread
        |                           |-- media::send / seek --> background executor
-       |                           |-- media::current, toasts::poll (1s)
+       |                           |-- media::current, platform::toasts::poll (1s)
        |                           |-- perf::Sampler::sample (1s, its own loop)
        +------ DOCK_HWND (atomic) --+
 ```
@@ -56,25 +56,45 @@ notice. Callers match before use.
 
 | File | Crate | Role |
 |---|---|---|
-| `src/lib.rs` | lib | Re-exports the pure modules. `missing_docs` is on. |
-| `src/island.rs` | lib | Shapes, hit testing, morph math, the two-page swap, fullscreen latch. No I/O. |
-| `src/notice.rs` | lib | Toast queue and preemption. No thread of its own. |
-| `src/volume.rs` | lib | Wheel and slider rules, plus the `Endpoint` thread. |
-| `src/perf.rs` | lib | CPU, memory, and network samples. One `System` for the process. |
-| `src/media.rs` | lib | SMTC snapshot, seek, transport, cover cache. |
-| `src/main.rs` | bin | Window, DWM frame, taskbar hiding, tray thread. |
-| `src/live_glass.rs` | bin | Live capture: crop math, downsampling, luma smoothing, session machine, WGC handler, WDA. |
-| `src/island_view/mod.rs` | bin | The view. Subscribes to every channel, owns the loops, paints. |
-| `src/island_view/chrome.rs` | bin | Shell paint: capsule row, card body, notice page, volume overlay. |
-| `src/island_view/media_page.rs` | bin | Media half of the card: cover, seek, sessions, transport. |
-| `src/perf_view.rs` | bin | Performance half of the card, and the page chevrons. |
-| `src/pointer.rs` | bin | Low-level mouse hook and click-through. |
-| `src/toasts.rs` | bin | One poll of `UserNotificationListener`. |
+| `src/lib.rs` | lib | Re-exports the pure `domain` modules. `missing_docs` is on. |
+| `src/domain/mod.rs` | lib | Declares clock, island, media, notice, perf, volume. |
+| `src/domain/clock.rs` | lib | Wall clock digits and the system UI face. |
+| `src/domain/island/mod.rs` | lib | Shapes, hit testing, morph math, the two-page swap, fullscreen latch. No I/O. |
+| `src/domain/island/geometry.rs` | lib | Sizes, morph curves, hit tests, monitor spans. |
+| `src/domain/island/policy.rs` | lib | Hover, click, wheel, tuck, and fullscreen decisions. |
+| `src/domain/island/morph.rs` | lib | Morph interpolation and page-slide timing. |
+| `src/domain/island/marquee.rs` | lib | Marquee glyph alpha. |
+| `src/domain/media/mod.rs` | lib | SMTC snapshot, seek, transport, cover cache. |
+| `src/domain/media/smtc.rs` | lib | The WinRT session and transport commands. |
+| `src/domain/media/cover.rs` | lib | Cover thumbnail cache. |
+| `src/domain/media/timeline.rs` | lib | Progress and seek timeline rules. |
+| `src/domain/notice.rs` | lib | Toast queue and preemption. No thread of its own. |
+| `src/domain/perf.rs` | lib | CPU, memory, and network samples. One `System` for the process. |
+| `src/domain/volume/mod.rs` | lib | Wheel and slider rules. |
+| `src/domain/volume/endpoint.rs` | lib | The `Endpoint` STA thread. |
+| `src/main.rs` | bin | Process entry only: single instance, window open, deferred arm. |
+| `src/glass/mod.rs` | bin | Declares optics, wallpaper, live, queue. |
+| `src/glass/optics/` | bin | SDF, blur, and refraction math. |
+| `src/glass/wallpaper/` | bin | Placement, fingerprint, and pixels. |
+| `src/glass/live/` | bin | Crop math, session machine, WGC handler, WDA. |
+| `src/glass/queue.rs` | bin | One in-flight warp and one pending slot. |
+| `src/ui/mod.rs` | bin | Declares view, chrome, material, pages, theme. |
+| `src/ui/view/` | bin | The view: poll, warp, input, motion, paint. |
+| `src/ui/chrome/` | bin | Shell paint: line, capsule, card, volume overlay. |
+| `src/ui/material.rs` | bin | Lens, boot wash, shadows, shell layers. |
+| `src/ui/media_page.rs` | bin | Media half of the card: cover, seek, sessions, transport. |
+| `src/ui/perf_page.rs` | bin | Performance half of the card, and the page chevrons. |
+| `src/ui/theme.rs` | bin | Ink and surface tokens. |
+| `src/platform/mod.rs` | bin | Declares pointer, toasts, tray, window. |
+| `src/platform/pointer.rs` | bin | Low-level mouse hook and click-through. |
+| `src/platform/toasts.rs` | bin | One poll of `UserNotificationListener`. |
+| `src/platform/tray.rs` | bin | Tray icon thread. |
+| `src/platform/window.rs` | bin | DWM frame, taskbar hiding, display-unit helpers. |
 
-`island.rs` decides. `island_view` applies. A rule that can be stated without
-a window belongs in the library, next to the test that locks it. `chrome`,
-`media_page`, and `perf_view` only paint; the listeners they receive already
-close over the view.
+`domain` decides. `ui` applies. A rule that can be stated without a window
+belongs in `domain`, next to the test that locks it. `ui::chrome`,
+`ui::media_page`, and `ui::perf_page` only paint; the listeners they receive
+already close over the view.
 
 ## What crosses a thread
 
@@ -165,7 +185,8 @@ the volume overlay keep moving between the 1s polls.
 `media::current` runs on `background_executor`. The snapshot is copied onto
 the view unless `seek_drag` is set, in which case it is dropped and the clock
 keeps following the pointer. A snapshot with `duration_secs == 0` calls
-`mark_seek_unavailable`. Then the loop sleeps 1s and runs `toasts::poll`.
+`mark_seek_unavailable`. Then the loop sleeps 1s and runs
+`platform::toasts::poll`.
 `absorb_toasts` applies the result.
 
 Transport (`media::send`) is not on this loop and is not joined. A player can
@@ -184,7 +205,7 @@ does not clear the history.
 ## Live glass
 
 The lens bends whatever sits behind the stage. The wallpaper crop cannot do
-that when a window, a video, or a game covers the desktop, so `live_glass`
+that when a window, a video, or a game covers the desktop, so `glass::live`
 samples the composited desktop with Windows Graphics Capture and feeds the
 lens a fresh crop.
 
@@ -228,7 +249,7 @@ buffer with `buffer_crop`, box-averages it by the factor, applies the same
 saturation as the wallpaper path, measures mean luma, refracts the crop once
 with `RawGlass::warp` (the liquid-glass-js reference: exponential edge, rim,
 corner, and ripple layers over the rounded-rect SDF, displaced in page pixels,
-`glass_optics`), and
+`glass::optics`), and
 publishes a `LiveFrame { raw, warped }` into `Sink`. The view takes the newest
 frame only while `Running`, smooths luma with a 200ms time constant, installs
 `warped` in `glass`, keeps `raw` for shape-only re-warps, and repaints. A
@@ -447,7 +468,7 @@ was baked for; any other shape paints `flat`, the untouched crop, so a morph
 shows clear glass instead of the previous shape's stretched edge bands. A warp
 that matches the shell again fades in over that plain crop once.
 
-`paint_motion` builds the listeners, then `chrome::paint`:
+`paint_motion` builds the listeners, then `ui::chrome::paint`:
 
 1. Capsule title: toast marquee, else the media line, else the perf capsule line.
 2. Line and capsule paint the compact row. A card calls `card_body`.
@@ -457,6 +478,6 @@ that matches the shell again fades in over that plain crop once.
    and translates by `page_slide * CARD_WIDTH`. Media fades as the slide goes
    to 1. The chevrons sit above both pages.
 
-`media_page` is the 96px cover, the seek column, then the session mark and
+`ui::media_page` is the 96px cover, the seek column, then the session mark and
 the mode marks when the session offers them. The volume overlay is a sibling
 of the pill, visible only while `overlay_until` is in the future.

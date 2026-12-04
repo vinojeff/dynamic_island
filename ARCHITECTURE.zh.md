@@ -15,7 +15,7 @@ Dynamic Edge 是贴在屏幕顶部正中的 Windows 悬浮层。一个固定大�
 托盘线程 --Command------>       |  <----CropSpec---- WGC 线程
        ^                         |  ---LiveFrame------> WGC 线程
        |                         |-- media::send / seek --> 后台 executor
-       |                         |-- media::current, toasts::poll（1 秒）
+       |                         |-- media::current, platform::toasts::poll（1 秒）
        |                         |-- perf::Sampler::sample（1 秒，自己的循环）
        +------ DOCK_HWND（原子量）--+
 ```
@@ -39,22 +39,42 @@ Dynamic Edge 是贴在屏幕顶部正中的 Windows 悬浮层。一个固定大�
 
 | 文件 | 所在 crate | 职责 |
 |---|---|---|
-| `src/lib.rs` | lib | 再导出纯逻辑模块。开了 `missing_docs`。 |
-| `src/island.rs` | lib | 形状、命中测试、变形计算、两页切换、全屏闩。没有 I/O。 |
-| `src/notice.rs` | lib | 通知队列和抢占。没有自己的线程。 |
-| `src/volume.rs` | lib | 滚轮和滑条规则，外加 `Endpoint` 线程。 |
-| `src/perf.rs` | lib | CPU、内存、网络采样。整个进程共用一个 `System`。 |
-| `src/media.rs` | lib | SMTC 快照、拖动定位、传输控制、封面缓存。 |
-| `src/main.rs` | bin | 窗口、DWM 边框、隐藏任务栏按钮、托盘线程。 |
-| `src/live_glass.rs` | bin | 实时捕获：裁剪计算、降采样、亮度平滑、会话状态机、WGC 处理器、WDA。 |
-| `src/island_view/mod.rs` | bin | 视图。订阅每条通道，拥有循环，负责绘制。 |
-| `src/island_view/chrome.rs` | bin | 外壳绘制：胶囊行、卡片体、通知页、音量叠加层。 |
-| `src/island_view/media_page.rs` | bin | 卡片的媒体半边：封面、进度、会话、传输。 |
-| `src/perf_view.rs` | bin | 卡片的性能半边，以及翻页箭头。 |
-| `src/pointer.rs` | bin | 低级鼠标钩子和点击穿透。 |
-| `src/toasts.rs` | bin | 对 `UserNotificationListener` 做一次轮询。 |
+| `src/lib.rs` | lib | 再导出纯 `domain` 模块。开了 `missing_docs`。 |
+| `src/domain/mod.rs` | lib | 声明 clock、island、media、notice、perf、volume。 |
+| `src/domain/clock.rs` | lib | 时钟数字和系统 UI 字体。 |
+| `src/domain/island/mod.rs` | lib | 形状、命中测试、变形计算、两页切换、全屏闩。没有 I/O。 |
+| `src/domain/island/geometry.rs` | lib | 尺寸、变形曲线、命中测试、显示器跨度。 |
+| `src/domain/island/policy.rs` | lib | 悬停、点击、滚轮、收起和全屏判断。 |
+| `src/domain/island/morph.rs` | lib | 变形插值和翻页计时。 |
+| `src/domain/island/marquee.rs` | lib | 跑马灯字形透明度。 |
+| `src/domain/media/mod.rs` | lib | SMTC 快照、拖动定位、传输控制、封面缓存。 |
+| `src/domain/media/smtc.rs` | lib | WinRT 会话和传输命令。 |
+| `src/domain/media/cover.rs` | lib | 封面缩略图缓存。 |
+| `src/domain/media/timeline.rs` | lib | 进度和拖动时间轴规则。 |
+| `src/domain/notice.rs` | lib | 通知队列和抢占。没有自己的线程。 |
+| `src/domain/perf.rs` | lib | CPU、内存、网络采样。整个进程共用一个 `System`。 |
+| `src/domain/volume/mod.rs` | lib | 滚轮和滑条规则。 |
+| `src/domain/volume/endpoint.rs` | lib | `Endpoint` STA 线程。 |
+| `src/main.rs` | bin | 只做进程入口：单实例、打开窗口、延迟 arm。 |
+| `src/glass/mod.rs` | bin | 声明 optics、wallpaper、live、queue。 |
+| `src/glass/optics/` | bin | SDF、模糊和折射计算。 |
+| `src/glass/wallpaper/` | bin | 摆放、指纹和像素。 |
+| `src/glass/live/` | bin | 裁剪计算、会话状态机、WGC 处理器、WDA。 |
+| `src/glass/queue.rs` | bin | 一个在飞 warp 和一个待处理槽。 |
+| `src/ui/mod.rs` | bin | 声明 view、chrome、material、页面、theme。 |
+| `src/ui/view/` | bin | 视图：poll、warp、input、motion、paint。 |
+| `src/ui/chrome/` | bin | 外壳绘制：细线、胶囊、卡片、音量叠加层。 |
+| `src/ui/material.rs` | bin | 透镜、启动白洗、阴影、外壳层。 |
+| `src/ui/media_page.rs` | bin | 卡片的媒体半边：封面、进度、会话、传输。 |
+| `src/ui/perf_page.rs` | bin | 卡片的性能半边，以及翻页箭头。 |
+| `src/ui/theme.rs` | bin | 墨色和表面色。 |
+| `src/platform/mod.rs` | bin | 声明 pointer、toasts、tray、window。 |
+| `src/platform/pointer.rs` | bin | 低级鼠标钩子和点击穿透。 |
+| `src/platform/toasts.rs` | bin | 对 `UserNotificationListener` 做一次轮询。 |
+| `src/platform/tray.rs` | bin | 托盘图标线程。 |
+| `src/platform/window.rs` | bin | DWM 边框、隐藏任务栏按钮、显示单位换算。 |
 
-`island.rs` 做决定，`island_view` 去执行。一条不依赖窗口就能说清的规则，放在库里，旁边是锁住它的测试。`chrome`、`media_page`、`perf_view` 只画；它们收到的监听器已经捕获了视图。
+`domain` 做决定，`ui` 去执行。一条不依赖窗口就能说清的规则，放在 `domain` 里，旁边是锁住它的测试。`ui::chrome`、`ui::media_page`、`ui::perf_page` 只画；它们收到的监听器已经捕获了视图。
 
 ## 什么跨过线程
 
@@ -103,7 +123,7 @@ Dynamic Edge 是贴在屏幕顶部正中的 Windows 悬浮层。一个固定大�
 
 ### 1 秒的媒体和通知
 
-`media::current` 跑在 `background_executor` 上。没有 `seek_drag` 时，快照拷进视图；有拖动就把这份快照丢掉，时钟继续跟着指针。`duration_secs == 0` 会调用 `mark_seek_unavailable`。然后循环睡 1 秒，跑 `toasts::poll`。`absorb_toasts` 消化结果。
+`media::current` 跑在 `background_executor` 上。没有 `seek_drag` 时，快照拷进视图；有拖动就把这份快照丢掉，时钟继续跟着指针。`duration_secs == 0` 会调用 `mark_seek_unavailable`。然后循环睡 1 秒，跑 `platform::toasts::poll`。`absorb_toasts` 消化结果。
 
 传输（`media::send`）不在这条循环上，也不 join。播放器可以让 `TrySkipNextAsync` 永远不完成，把调用线程冻住。`dispatch_transport` 把命令启动，返回后再读一次 `current`。
 
@@ -113,7 +133,7 @@ Dynamic Edge 是贴在屏幕顶部正中的 Windows 悬浮层。一个固定大�
 
 ## 实时玻璃
 
-透镜折射的是舞台后面的东西。当窗口、视频或游戏盖住桌面时，壁纸切片做不到这一点，所以 `live_glass` 用 Windows Graphics Capture 采样合成后的桌面，把新的裁剪喂给透镜。
+透镜折射的是舞台后面的东西。当窗口、视频或游戏盖住桌面时，壁纸切片做不到这一点，所以 `glass::live` 用 Windows Graphics Capture 采样合成后的桌面，把新的裁剪喂给透镜。
 
 **排除。** 悬浮层在第一个会话启动前就对自己的窗口设置 `WDA_EXCLUDEFROMCAPTURE`。这样捕获永远看不到玻璃本身（否则会自我反馈），屏幕录制工具也看不到岛。如果这个调用失败，本次启动留在壁纸模式。
 
@@ -125,7 +145,7 @@ Dynamic Edge 是贴在屏幕顶部正中的 Windows 悬浮层。一个固定大�
 
 **预热。** arm 时岛还是细线，就先起一个会话。它缓存一帧，让第一次悬停立刻显示实时像素；拿到帧或 2 秒到期就停。预热期间展开会取消「拿到一帧就停」的行为，反复喂进来的 `wanted == false` 也不能在缓存填好之前把会话拆掉。
 
-**帧路径。** 处理器读取共享的裁剪描述，用 `buffer_crop` 从 D3D staging 缓冲里裁出区域，按因子做盒式平均，套用和壁纸路径相同的饱和度，测出平均亮度，用 `RawGlass::warp` 折射一次（liquid-glass-js 参考模型：圆角矩形 SDF 上的指数边缘/边角/涟漪层，按页面像素位移，见 `glass_optics`），再把 `LiveFrame { raw, warped }` 发布到 `Sink`。视图只在 `Running` 时取最新一帧，用 200ms 时间常数平滑亮度，装进 `glass` 并重绘，同时保留 `raw` 供只变形状时重 warp。`Stopping` 期间落地的帧直接丢掉。
+**帧路径。** 处理器读取共享的裁剪描述，用 `buffer_crop` 从 D3D staging 缓冲里裁出区域，按因子做盒式平均，套用和壁纸路径相同的饱和度，测出平均亮度，用 `RawGlass::warp` 折射一次（liquid-glass-js 参考模型：圆角矩形 SDF 上的指数边缘/边角/涟漪层，按页面像素位移，见 `glass::optics`），再把 `LiveFrame { raw, warped }` 发布到 `Sink`。视图只在 `Running` 时取最新一帧，用 200ms 时间常数平滑亮度，装进 `glass` 并重绘，同时保留 `raw` 供只变形状时重 warp。`Stopping` 期间落地的帧直接丢掉。
 
 **空闲开销。** Windows Graphics Capture 只在桌面变化时交付帧，`MinimumUpdateIntervalSettings::Custom(33ms)` 把速率压到约 30fps。静态桌面不产帧，收起的岛会拆掉会话，没有帧就不会重绘。
 
@@ -239,7 +259,7 @@ Dynamic Edge 是贴在屏幕顶部正中的 Windows 悬浮层。一个固定大�
 
 `glass` 是透镜的底图：捕获处于 `Running` 时是最新实时帧，否则是最近一次壁纸切片。两者都以同样的 `GlassBackdrop`（`image`、`flat`、`luma`、`crop`、`shape`、`generation`）出现，透镜的计算不区分来源。只有按当前形状烘制的 warp 才会被画出来；其他形状改画 `flat`（未经折射的切片），所以变形过程中看到的是透明玻璃，而不是上一形状被拉伸的折射带。形状重新对上时，warp 会在 `flat` 上淡入一次。
 
-`paint_motion` 把监听器装好，然后进入 `chrome::paint`：
+`paint_motion` 把监听器装好，然后进入 `ui::chrome::paint`：
 
 1. 胶囊标题：通知跑马灯，否则媒体行，否则性能胶囊行。
 2. 细线和胶囊画紧凑行。卡片调用 `card_body`。
