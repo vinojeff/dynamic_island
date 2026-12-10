@@ -205,11 +205,12 @@ pub fn warp_rgba(
     // A shader that will not build on a removed device must latch the loss
     // here: `pipeline` returns before the slot exists, so the slot's check
     // never runs and the next frame would recreate the shaders again.
-    let gpu = match pipeline(&device) {
-        Some(gpu) => gpu,
-        None if device_is_gone(&device) => return None,
-        None => return None,
-    };
+    let gpu = pipeline(&device).or_else(|| {
+        // Latch a removed device. A transient failure returns false and is
+        // retried next frame.
+        let _gone = device_is_gone(&device);
+        None
+    })?;
     let mut cache = SLOT.lock().unwrap_or_else(PoisonError::into_inner);
     if cache
         .as_ref()
