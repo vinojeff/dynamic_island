@@ -4,7 +4,7 @@
 //! A machine without a usable D3D11 GPU stores `None`, so the warp falls back
 //! to the CPU path instead of paying a device-creation attempt every frame.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
@@ -17,19 +17,25 @@ use windows::Win32::Graphics::Direct3D11::{
 ///
 /// Created once, hardware-backed, feature level `11_0`, with BGRA support so the
 /// captured wallpaper can be uploaded without a channel swizzle on the CPU.
-/// The handles stay private; later tasks drive them through the accessors.
+/// The handles stay private. `device()` hands out the free-threaded device and
+/// `context()` hands out a lock guard over the immediate context, which is the
+/// one Direct3D object here that is not thread-safe.
 pub struct Device {
     device: ID3D11Device,
-    context: ID3D11DeviceContext,
+    context: Mutex<ID3D11DeviceContext>,
 }
 
-// SAFETY: the device and its immediate context are COM objects with
-// process-wide identity. Direct3D's rule is that the immediate context must
-// not be used from two threads at once; every caller of this module serializes
-// warp calls, which is what makes sharing the handle sound.
+// SAFETY: both handles are reference-counted COM objects with process-wide
+// identity, so moving `Device` to another thread is sound. The one Direct3D
+// rule that is not free-threaded is the immediate context: it must not be used
+// by two threads at once. That rule is enforced by the type, not by a comment —
+// the context lives in a `Mutex` and the only route to it is
+// [`Device::context`], which returns a guard. `ID3D11Device` methods are
+// free-threaded per the D3D11 documentation, so `device()` needs no lock.
 unsafe impl Send for Device {}
-// SAFETY: as above. `&Device` only hands out the COM handles, which are
-// reference counted and safe to read from any thread.
+// SAFETY: as above. `&Device` exposes `&ID3D11Device` (free-threaded) and a
+// `MutexGuard` over the immediate context; it never exposes a bare
+// `&ID3D11DeviceContext`, so two threads cannot drive the context at once.
 unsafe impl Sync for Device {}
 
 impl Device {
@@ -74,20 +80,32 @@ impl Device {
         created.ok()?;
         Some(Self {
             device: device?,
-            context: context?,
+            context: Mutex::new(context?),
         })
     }
 
     /// The D3D11 device handle.
+    ///
+    /// Device-level calls (creating textures, samplers, shaders) are
+    /// free-threaded, so no lock is needed here.
     #[allow(dead_code)] // Task 2 builds the warp pipeline from it.
     pub fn device(&self) -> &ID3D11Device {
         &self.device
     }
 
-    /// The immediate context handle. Callers must hold the device lock.
+    /// Locks the immediate context for the duration of the returned guard.
+    ///
+    /// This is the only route to the context: holding the guard is what
+    /// serializes every record and dispatch a warp issues, and the borrow it
+    /// keeps prevents the context from escaping the lock. The mutex is not
+    /// re-entrant, so a caller must not lock it twice on one thread.
+    ///
+    /// A panic while a guard was held leaves the lock poisoned. The context
+    /// holds no Rust-side invariants that such a panic could break, so the
+    /// poison is cleared rather than propagated.
     #[allow(dead_code)] // Task 2 records and dispatches through it.
-    pub fn context(&self) -> &ID3D11DeviceContext {
-        &self.context
+    pub fn context(&self) -> MutexGuard<'_, ID3D11DeviceContext> {
+        self.context.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
