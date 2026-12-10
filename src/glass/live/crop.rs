@@ -30,8 +30,9 @@ pub(crate) struct CropSpec {
     pub shape: GlassShape,
     /// Whether the capture thread should bake a warp for this frame. Set
     /// whenever a shape is known, including mid-morph: the lens paints the
-    /// refraction on every frame, so withholding the bake would only freeze
-    /// the last sample on screen.
+    /// refraction on every frame and the view installs every newer bake, so a
+    /// bake withheld here would only leave the previous shape's field on
+    /// screen.
     pub warp: bool,
 }
 

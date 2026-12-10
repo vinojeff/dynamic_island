@@ -9,18 +9,20 @@
 //! samples the raw crop, so the edge bands bend blurred content exactly like
 //! [`crate::glass::optics::warp`] does.
 //!
-//! The textures are cached per crop size behind one mutex. The immediate
-//! context is locked for the whole upload, dispatch, and readback, so no two
-//! callers can interleave a frame on the shared device.
+//! The textures are cached per crop size behind one mutex; the pipeline is
+//! cached once per process beside them, because the shaders read the crop size
+//! from the constant buffer and serve every size. The immediate context is
+//! locked for the whole upload, dispatch, and readback, so no two callers can
+//! interleave a frame on the shared device.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
-    ID3D11ComputeShader, ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D,
-    ID3D11UnorderedAccessView,
+    ID3D11ComputeShader, ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -76,14 +78,13 @@ pub(crate) fn warp_with(
 /// Threads per group along x and y, matching `[numthreads(8, 8, 1)]`.
 const GROUP: usize = 8;
 
-/// The pipeline and the five textures one crop size needs.
+/// The five textures one crop size needs.
 ///
 /// `src` is the uploaded crop, `blur_a` and `blur_b` ping-pong the two blur
 /// halves, `out` holds the refracted result, and `staging` is the CPU-readable
-/// mirror the frame is copied into.
+/// mirror the frame is copied into. The pipeline these are dispatched through
+/// is size-independent, so [`Slot`] owns none of it: [`PIPELINE`] does.
 struct Slot {
-    device: Arc<Device>,
-    gpu: GlassGpu,
     width: usize,
     height: usize,
     src: ID3D11Texture2D,
@@ -109,6 +110,55 @@ struct Slot {
 /// glass crop is one per frame, so two sizes alive at once would only waste
 /// video memory.
 static SLOT: Mutex<Option<Slot>> = Mutex::new(None);
+
+/// The process-wide pipeline: three compute shaders, the sampler, and the
+/// constant buffer.
+///
+/// None of it depends on the crop size �� the shaders read `src_size` from the
+/// constant buffer and every dispatch covers `div_ceil` groups �� so a frame at
+/// a new size replaces the textures and keeps the pipeline. It is cached for
+/// the process rather than dropped with a slot because the one device it was
+/// built on is itself never recreated: once the device is gone the loss is
+/// latched and no caller reaches the pipeline again.
+static PIPELINE: OnceLock<GlassGpu> = OnceLock::new();
+
+/// The pipeline, built on first use.
+///
+/// A failed build is not cached: the next frame retries instead of condemning
+/// the GPU for what may be a transient allocation failure. A device that is
+/// actually gone is latched by [`warp_rgba`]'s [`device_is_gone`] check, which
+/// stops the retries.
+fn pipeline(device: &Device) -> Option<&'static GlassGpu> {
+    if let Some(gpu) = PIPELINE.get() {
+        return Some(gpu);
+    }
+    let built = GlassGpu::new(device).ok()?;
+    Some(PIPELINE.get_or_init(|| built))
+}
+
+/// Whether Direct3D reports the process-wide device as gone, latching the loss
+/// when the reason is a removal.
+///
+/// A healthy device returns `S_OK`. Only a removal, reset, or hang means every
+/// handle built on the device is dead; any other failure is reported to the
+/// caller without condemning the device for the rest of the process. A latched
+/// loss is checked in [`warp_rgba`] before any creation call, so a device that
+/// died before its first frame cannot be retried every frame.
+fn device_is_gone(device: &Device) -> bool {
+    // SAFETY: the device handle is live; the call reads a cached status.
+    let Err(error) = (unsafe { device.device().GetDeviceRemovedReason() }) else {
+        return false;
+    };
+    let code = error.code();
+    let removed = code == DXGI_ERROR_DEVICE_REMOVED
+        || code == DXGI_ERROR_DEVICE_HUNG
+        || code == DXGI_ERROR_DEVICE_RESET;
+    if removed {
+        DEVICE_REMOVED.store(true, Ordering::Relaxed);
+    }
+    removed
+}
+
 
 /// Set once Direct3D reports the process-wide device as removed.
 ///
@@ -151,6 +201,7 @@ pub fn warp_rgba(
         return None;
     }
     let device = Device::get()?;
+    let gpu = pipeline(&device)?;
     let mut cache = SLOT.lock().unwrap_or_else(PoisonError::into_inner);
     if cache
         .as_ref()
@@ -159,7 +210,14 @@ pub fn warp_rgba(
         *cache = None;
     }
     if cache.is_none() {
-        *cache = Slot::new(&device, width, height);
+        let built = Slot::new(device.device(), width, height);
+        if built.is_none() && device_is_gone(&device) {
+            // The device died before the first frame landed: every creation
+            // call above failed against a dead handle. The loss is latched, so
+            // later frames answer `None` here instead of repeating the storm.
+            return None;
+        }
+        *cache = built;
     }
     let slot = cache.as_ref()?;
     let params = GlassParams {
@@ -173,8 +231,8 @@ pub fn warp_rgba(
         blur_sigma: blur_sigma * image_scale,
         pad: 0.0,
     };
-    let frame = slot.run(&device.context(), src, &params);
-    if frame.is_none() && slot.device_lost() {
+    let frame = slot.run(&device.context(), gpu, src, &params);
+    if frame.is_none() && device_is_gone(&device) {
         // The device is gone for good: release the slot's handles, and leave
         // the loss latched so later frames return `None` instead of rebuilding
         // the pipeline on a dead device. `Device::get()` keeps its `OnceLock`
@@ -191,10 +249,11 @@ fn as_f32(value: usize) -> f32 {
 }
 
 impl Slot {
-    /// Builds the pipeline and the textures for one crop size.
-    fn new(device: &Arc<Device>, width: usize, height: usize) -> Option<Self> {
-        let gpu = GlassGpu::new(device).ok()?;
-        let handle = device.device();
+    /// Builds the textures for one crop size.
+    ///
+    /// The pipeline is taken from [`PIPELINE`] by the caller, not built here:
+    /// a new size must cost texture memory, not a shader compile.
+    fn new(handle: &ID3D11Device, width: usize, height: usize) -> Option<Self> {
         let sampled = D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_UNORDERED_ACCESS.0;
         let src = create_texture(
             handle,
@@ -216,8 +275,6 @@ impl Slot {
             D3D11_CPU_ACCESS_READ.0,
         )?;
         Some(Self {
-            device: Arc::clone(device),
-            gpu,
             width,
             height,
             src_srv: create_srv(handle, &src)?,
@@ -234,49 +291,28 @@ impl Slot {
         })
     }
 
-    /// Whether Direct3D has recorded this device as gone, latching the loss
-    /// when the reason is a removal.
-    ///
-    /// A healthy device returns `S_OK`. Only a removal, reset, or hang means
-    /// the handles in this slot can never be used again; any other failure is
-    /// reported to the caller without condemning the device for the rest of the
-    /// process.
-    fn device_lost(&self) -> bool {
-        // SAFETY: the device handle is live; the call reads a cached status.
-        let Err(error) = (unsafe { self.device.device().GetDeviceRemovedReason() }) else {
-            return false;
-        };
-        let code = error.code();
-        let removed = code == DXGI_ERROR_DEVICE_REMOVED
-            || code == DXGI_ERROR_DEVICE_HUNG
-            || code == DXGI_ERROR_DEVICE_RESET;
-        if removed {
-            DEVICE_REMOVED.store(true, Ordering::Relaxed);
-        }
-        removed
-    }
-
     /// Runs the three dispatches and reads the result back.
     fn run(
         &self,
         context: &MutexGuard<'_, ID3D11DeviceContext>,
+        gpu: &GlassGpu,
         crop: &[u8],
         params: &GlassParams,
     ) -> Option<Vec<u8>> {
         let row_bytes = u32::try_from(self.width.checked_mul(4)?).ok()?;
         let groups_x = u32::try_from(self.width.div_ceil(GROUP)).ok()?;
         let groups_y = u32::try_from(self.height.div_ceil(GROUP)).ok()?;
-        let samplers = [Some(self.gpu.sampler.clone())];
-        let constant_buffers = [Some(self.gpu.params.clone())];
+        let samplers = [Some(gpu.sampler.clone())];
+        let constant_buffers = [Some(gpu.params.clone())];
 
-        // SAFETY: every handle lives in `self`, the uploaded slices outlive
-        // their copies, and the mapped struct is a stack local that lives
-        // until the map is released. `UpdateSubresource` copies the source
-        // before returning, so the reads never outlive the borrows.
+        // SAFETY: every handle lives in `self` or `gpu`, the uploaded slices
+        // outlive their copies, and the mapped struct is a stack local that
+        // lives until the map is released. `UpdateSubresource` copies the
+        // source before returning, so the reads never outlive the borrows.
         unsafe {
             context.UpdateSubresource(&self.src, 0, None, crop.as_ptr().cast(), row_bytes, 0);
             context.UpdateSubresource(
-                &self.gpu.params,
+                &gpu.params,
                 0,
                 None,
                 std::ptr::from_ref(params).cast(),
@@ -287,21 +323,21 @@ impl Slot {
             context.CSSetSamplers(0, Some(&samplers));
             Self::dispatch(
                 context,
-                &self.gpu.blur_h,
+                &gpu.blur_h,
                 &self.src_srv,
                 &self.a_uav,
                 (groups_x, groups_y),
             );
             Self::dispatch(
                 context,
-                &self.gpu.blur_v,
+                &gpu.blur_v,
                 &self.a_srv,
                 &self.b_uav,
                 (groups_x, groups_y),
             );
             Self::dispatch(
                 context,
-                &self.gpu.refract,
+                &gpu.refract,
                 &self.b_srv,
                 &self.out_uav,
                 (groups_x, groups_y),

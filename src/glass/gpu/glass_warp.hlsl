@@ -178,10 +178,14 @@ void Refract(uint3 id : SV_DispatchThreadID) {
     // centre and lands on texel (x, y) exactly.
     float2 uv = p_img / src_size;
     if (refraction_offset(p_logical, half_px / scale, radius_px / scale, page, offset_logical)) {
-        // The CPU oracle resamples in texel-centre-at-integer space, where the
-        // value of texel k sits at coordinate k, while Direct3D puts it at
-        // (k + 0.5) / size. The displaced coordinate therefore carries an extra
-        // half texel; without it every hard edge lands half a texel off.
+        // `p_img` is the pixel centre in the oracle's texel-unit space, where
+        // texel k sits at the integer k; Direct3D puts texel k's centre at
+        // k + 0.5, so an oracle coordinate q is the Direct3D coordinate q + 0.5.
+        // The reject branch above already carries that half texel (`p_img` is
+        // between two texels there, which is what `(k + 0.5) / size` samples),
+        // so the displaced coordinate needs it added after the offset. Without
+        // it the field is registered half a texel late and a one-texel edge
+        // bends visibly off the CPU oracle.
         uv = (p_img + offset_logical * scale + 0.5) / src_size;
     }
     g_dst[id.xy] = g_src.SampleLevel(g_sampler, uv, 0.0);

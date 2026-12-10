@@ -165,10 +165,15 @@ impl IslandView {
         self.start_pending_warp(cx);
     }
 
-    /// Installs a live warp unless it is baked for another shape or older than
-    /// the glass on screen. A matching warp replacing a plain fallback starts
-    /// the cross-fade; two warps of the same shape replace each other without
-    /// blending, because they are successive samples, not two materials.
+    /// Installs a live warp unless it is older than the glass on screen.
+    ///
+    /// A newer warp lands even when the shape moved on after it was baked. The
+    /// capture thread bakes on every tick, and a stale field's bands sit where
+    /// the shell used to be, so holding that bake back would leave the previous
+    /// shape's refraction on screen for the whole animation. When the backdrop
+    /// on screen is not the same field as the arriving one — a plain fallback,
+    /// or an earlier sample of a moving shell — the two cross-fade instead of
+    /// swapping.
     pub(super) fn install_live_warp(&mut self, backdrop: Arc<wallpaper::GlassBackdrop>, generation: u64) -> bool {
         let live = self.live_shape();
         let installed = self.glass.as_ref().map(|old| old.shape);
@@ -244,11 +249,11 @@ impl IslandView {
     /// Re-warps the newest raw whenever only the shape moved — the desktop
     /// did not change, so WGC will not send a frame.
     ///
-    /// This runs mid-morph too. The lens paints a warp on every frame now, so
-    /// waiting for the shape to settle would leave one frozen sample of
-    /// refraction on screen for the whole animation. The queue keeps a single
-    /// warp in flight and supersedes the pending slot, so a moving shape
-    /// cannot pile work up.
+    /// This runs mid-morph too. The lens paints a warp on every frame and the
+    /// install path takes every newer bake, so waiting for the shape to settle
+    /// would leave one frozen sample of refraction on screen for the whole
+    /// animation. The queue keeps a single warp in flight and supersedes the
+    /// pending slot, so a moving shape cannot pile work up.
     pub(super) fn poll_warp(&mut self, cx: &mut Context<Self>) {
         let shape = self.live_shape();
         if self.live.is_live() {
@@ -489,14 +494,26 @@ impl IslandView {
 /// What a freshly baked live warp does to the glass on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LiveInstall {
-    /// Baked for another shape, or older than the glass already installed.
+    /// Older than the glass already installed: the field on screen is fresher.
     Skip,
-    /// Same shape as what is on screen: replace it, never blend two samples.
+    /// The installed backdrop is the same field: replace it, never blend two
+    /// samples.
     Replace,
-    /// Resolves a plain fallback: cross-fade the refraction in.
+    /// The installed backdrop is a different field (a plain fallback, or a
+    /// shape the shell has since left): cross-fade rather than swap.
     Fade,
 }
 
+/// Decides what a freshly baked warp does to the glass on screen.
+///
+/// A warp older than the installed one is dropped: the field on screen is
+/// fresher. Anything newer is installed, even when the shape it was baked for
+/// is not the live shape. The capture thread bakes on every tick, morph or
+/// not, and a newer field tracking the shell beats the previous one, whose
+/// bands sit where the shell used to be; withholding those bakes was what left
+/// one stale refraction on screen for a whole animation. The two fields still
+/// cross-fade (`Fade`) when the installed backdrop is not the same field as the
+/// incoming one, so the swap never snaps.
 pub(super) fn live_install(
     baked: GlassShape,
     live: GlassShape,
@@ -504,13 +521,20 @@ pub(super) fn live_install(
     installed_generation: u64,
     installed: Option<GlassShape>,
 ) -> LiveInstall {
-    if !glass_optics::same_shape(baked, live) || generation < installed_generation {
+    if generation < installed_generation {
         return LiveInstall::Skip;
     }
-    match installed {
-        Some(old) if !glass_optics::same_shape(old, live) => LiveInstall::Fade,
-        _ => LiveInstall::Replace,
+    if let Some(old) = installed {
+        // One field means both: what is on screen was baked for the live shape
+        // and is the field now arriving. Anything else cross-fades rather than
+        // swapping.
+        let same_field =
+            glass_optics::same_shape(old, live) && glass_optics::same_shape(old, baked);
+        if !same_field {
+            return LiveInstall::Fade;
+        }
     }
+    LiveInstall::Replace
 }
 
 /// The stage in physical pixels, plus the DPI scale, captured on the UI thread.

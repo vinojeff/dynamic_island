@@ -529,6 +529,23 @@
         gradient(96, 48)
     }
 
+    /// A 64x40 crop with two hard one-texel vertical lines under the card's
+    /// refraction band.
+    ///
+    /// A smooth gradient hides a half-texel registration error inside the
+    /// tolerance; a one-pixel step does not. The lines sit at odd x, so they
+    /// fall between texel centres rather than on them.
+    fn hard_edge_fixture() -> Vec<u8> {
+        const LINES: [usize; 2] = [13, 45];
+        let (width, height) = (64_usize, 40_usize);
+        let mut out = vec![0_u8; width * height * 4];
+        for (index, pixel) in out.chunks_exact_mut(4).enumerate() {
+            let value = if LINES.contains(&(index % width)) { 255 } else { 0 };
+            pixel.copy_from_slice(&[value, value, value, 255]);
+        }
+        out
+    }
+
     #[allow(clippy::cast_precision_loss, reason = "channel differences fit f32")]
     fn mean_abs(left: &[u8], right: &[u8]) -> f32 {
         let (sum, count) = left
@@ -636,6 +653,25 @@
         let gpu = glass::gpu::warp_rgba(&src, 96, 48, shell, 2.0, (2560.0, 1440.0), 0.5).unwrap();
         assert!(mean_abs(&gpu, &cpu) <= 2.0);
         assert!(max_abs(&gpu, &cpu) <= 8);
+    }
+
+    /// The half-texel registration has to hold where the refraction field has
+    /// a hard step in it, not only under a smooth gradient. A one-texel line
+    /// bent by the card's band is the fixture; the same tolerance applies, so a
+    /// half-texel shift of the resample shows up as a failure instead of hiding
+    /// inside the mean.
+    #[test]
+    fn gpu_warp_matches_cpu_on_a_hard_edge() {
+        if !gpu_warp_available("gpu_warp_matches_cpu_on_a_hard_edge") {
+            return;
+        }
+        let src = hard_edge_fixture(); // 64x40, one-texel lines at x = 13 and 45
+        let shell = Shell { x: 0.0, y: 0.0, width: 64.0, height: 40.0, radius: 12.0 };
+        let cpu = warp(&src, 64, 40, shell, 1.0, (1920.0, 1080.0), 0.5).unwrap();
+        let gpu = glass::gpu::warp_rgba(&src, 64, 40, shell, 1.0, (1920.0, 1080.0), 0.5).unwrap();
+        assert_eq!(gpu.len(), cpu.len());
+        assert!(mean_abs(&gpu, &cpu) <= 2.0, "mean {}", mean_abs(&gpu, &cpu));
+        assert!(max_abs(&gpu, &cpu) <= 8, "max {}", max_abs(&gpu, &cpu));
     }
 
     #[test]

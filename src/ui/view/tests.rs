@@ -6,11 +6,21 @@
     }
 
     #[test]
-    fn live_install_skips_a_warp_baked_for_another_shape_or_an_older_frame() {
+    fn live_install_skips_a_warp_older_than_the_installed_frame() {
+        let card = card();
+        assert_eq!(live_install(card, card, 4, 5, Some(card)), LiveInstall::Skip);
+    }
+
+    /// The capture thread bakes on every tick, so a warp whose shell has
+    /// already moved on is a fresher sample, not a stale one: it must land.
+    /// Only the generation gate can drop a bake.
+    #[test]
+    fn live_install_installs_a_newer_warp_baked_for_another_shape() {
         let card = card();
         let mid = GlassShape { width: card.width - 20.0, ..card };
-        assert_eq!(live_install(mid, card, 5, 0, None), LiveInstall::Skip);
-        assert_eq!(live_install(card, card, 4, 5, Some(card)), LiveInstall::Skip);
+        assert_eq!(live_install(mid, card, 5, 0, None), LiveInstall::Replace);
+        assert_eq!(live_install(mid, card, 5, 0, Some(card)), LiveInstall::Fade);
+        assert_eq!(live_install(card, mid, 5, 0, Some(card)), LiveInstall::Fade);
     }
 
     #[test]

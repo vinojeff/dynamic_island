@@ -75,7 +75,16 @@ impl Device {
             )
         };
 
-        created.ok()?;
+        // The failure is permanent and cached, so it is reported exactly once:
+        // on a machine that cannot create a device, glass runs on the CPU for
+        // the rest of the process and nothing else says why.
+        if let Err(error) = created {
+            eprintln!(
+                "glass gpu: D3D11CreateDevice failed ({:#010X}), warping on the CPU",
+                error.code().0
+            );
+            return None;
+        }
         Some(Self {
             device: device?,
             context: Mutex::new(context?),
