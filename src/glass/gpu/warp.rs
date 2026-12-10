@@ -125,9 +125,10 @@ static PIPELINE: OnceLock<GlassGpu> = OnceLock::new();
 /// The pipeline, built on first use.
 ///
 /// A failed build is not cached: the next frame retries instead of condemning
-/// the GPU for what may be a transient allocation failure. A device that is
-/// actually gone is latched by [`warp_rgba`]'s [`device_is_gone`] check, which
-/// stops the retries.
+/// the GPU for what may be a transient allocation failure. When the build
+/// fails because the device is gone, [`warp_rgba`] latches that through
+/// [`device_is_gone`] on this path as well as on the texture path, and later
+/// frames return before any creation call.
 fn pipeline(device: &Device) -> Option<&'static GlassGpu> {
     if let Some(gpu) = PIPELINE.get() {
         return Some(gpu);
@@ -201,7 +202,14 @@ pub fn warp_rgba(
         return None;
     }
     let device = Device::get()?;
-    let gpu = pipeline(&device)?;
+    // A shader that will not build on a removed device must latch the loss
+    // here: `pipeline` returns before the slot exists, so the slot's check
+    // never runs and the next frame would recreate the shaders again.
+    let gpu = match pipeline(&device) {
+        Some(gpu) => gpu,
+        None if device_is_gone(&device) => return None,
+        None => return None,
+    };
     let mut cache = SLOT.lock().unwrap_or_else(PoisonError::into_inner);
     if cache
         .as_ref()
