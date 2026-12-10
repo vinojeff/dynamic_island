@@ -1,23 +1,8 @@
-    use super::warp::{LiveInstall, live_install, motion_settling};
+    use super::warp::{LiveInstall, live_install};
     use super::*;
 
     fn card() -> GlassShape {
         GlassShape::from(island::resting(IslandState::Card))
-    }
-
-    fn morph_to(to: IslandState) -> Motion {
-        Motion { from: IslandState::Capsule, to, generation: 1, started_ms: 0 }
-    }
-
-    #[test]
-    fn a_morph_is_settling_until_the_shape_is_within_the_epsilon() {
-        let card = card();
-        let motion = morph_to(IslandState::Card);
-        let mid = GlassShape { width: card.width - 20.0, ..card };
-        let near = GlassShape { width: card.width + 0.4, ..card };
-        assert!(motion_settling(Some(&motion), mid), "20px out is still moving");
-        assert!(!motion_settling(Some(&motion), near), "sub-pixel counts as settled");
-        assert!(!motion_settling(None, mid), "at rest nothing is settling");
     }
 
     #[test]

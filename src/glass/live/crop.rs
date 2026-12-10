@@ -28,9 +28,10 @@ pub(crate) struct CropGeometry {
 pub(crate) struct CropSpec {
     pub geometry: CropGeometry,
     pub shape: GlassShape,
-    /// Whether the capture thread should bake a warp for this frame. False
-    /// while a morph is still moving: a warp baked now would be painted as the
-    /// plain crop anyway, so it would only burn a core the animation needs.
+    /// Whether the capture thread should bake a warp for this frame. Set
+    /// whenever a shape is known, including mid-morph: the lens paints the
+    /// refraction on every frame, so withholding the bake would only freeze
+    /// the last sample on screen.
     pub warp: bool,
 }
 

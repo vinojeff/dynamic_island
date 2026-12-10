@@ -14,15 +14,15 @@ use super::placement::{compose, REFRACTION_MARGIN, SATURATION};
 pub struct GlassBackdrop {
     /// The refracted crop, one-to-one with the stage plus a lens margin.
     pub image: Arc<RenderImage>,
-    /// The same crop with no refraction, for shapes this warp was not baked
-    /// for.
+    /// The same crop with no refraction, for a backdrop that carries no warp
+    /// at all.
     ///
-    /// The displacement lives *inside* the baked shell, so a warp painted
-    /// under a different shell bends its content at the wrong place. Mapping
-    /// it onto the live shell (scaling the baked one to fit) only moves those
-    /// bands: the previous panel's edges stretch into a ghost across the new
-    /// one. This plain crop sits pixel-exact on the desktop instead, so a
-    /// morph reads as clear glass until a warp for the live shape lands.
+    /// The displacement lives *inside* the baked shell, so the plain crop can
+    /// never stand in for a warp baked for another shell: mapping the warped
+    /// image onto a different shell only moves those bands. The paint path
+    /// keeps the refraction on every frame for that reason (see
+    /// `ui::material::lens_image`); this is the desktop itself, pixel-exact,
+    /// and the last resort when nothing was warped.
     pub flat: Arc<RenderImage>,
     /// Mean lightness of the crop, 0.0 dark .. 1.0 bright. Drives the scrim.
     pub luma: f32,

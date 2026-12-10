@@ -241,21 +241,15 @@ impl IslandView {
         }
     }
 
-    /// Whether the current morph is still far enough from its target that a
-    /// warp baked now would only ever be painted as the plain crop.
-    pub(super) fn settling(&self) -> bool {
-        motion_settling(self.shown.motion.as_ref(), self.live_shape())
-    }
-
     /// Re-warps the newest raw whenever only the shape moved — the desktop
     /// did not change, so WGC will not send a frame.
+    ///
+    /// This runs mid-morph too. The lens paints a warp on every frame now, so
+    /// waiting for the shape to settle would leave one frozen sample of
+    /// refraction on screen for the whole animation. The queue keeps a single
+    /// warp in flight and supersedes the pending slot, so a moving shape
+    /// cannot pile work up.
     pub(super) fn poll_warp(&mut self, cx: &mut Context<Self>) {
-        // A warp baked while the shape is still moving would be painted as the
-        // plain crop anyway. Wait until the morph is within the match epsilon,
-        // then bake once for the shape that will stay on screen.
-        if self.settling() {
-            return;
-        }
         let shape = self.live_shape();
         if self.live.is_live() {
             let Some(raw) = self.last_live_raw.clone() else {
@@ -427,12 +421,13 @@ impl IslandView {
         let now = millis_now();
         let wanted = self.state != IslandState::Line && !self.hidden && !self.exclusive;
         let shape = self.live_shape();
-        let settled = !self.settling();
         // Always keep the crop current while live, even when collapsed: the
         // prewarm session and the first expand both need a valid rect before
         // `wanted` ever turns true. Unchanged specs are a cheap comparison.
+        // The warp flag is unconditional: the lens refracts mid-morph, so a
+        // moving shape must not withhold the capture thread's bake.
         if let Some((x, y, width, height, scale)) = placed_stage(cx) {
-            if self.live.update_crop((x, y, width, height), scale, shape, settled) {
+            if self.live.update_crop((x, y, width, height), scale, shape, true) {
                 // Stale geometry cannot be re-warped: fall back to the wash
                 // until a frame with the new crop arrives. Clearing
                 // `static_glass` too lets the 2s poll rebuild the fallback
@@ -516,12 +511,6 @@ pub(super) fn live_install(
         Some(old) if !glass_optics::same_shape(old, live) => LiveInstall::Fade,
         _ => LiveInstall::Replace,
     }
-}
-
-pub(super) fn motion_settling(motion: Option<&Motion>, current: GlassShape) -> bool {
-    motion.is_some_and(|motion| {
-        !glass_optics::same_shape(current, GlassShape::from(island::resting(motion.to)))
-    })
 }
 
 /// The stage in physical pixels, plus the DPI scale, captured on the UI thread.
