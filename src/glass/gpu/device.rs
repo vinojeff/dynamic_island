@@ -1,0 +1,110 @@
+//! The process-wide D3D11 device the glass warp renders on.
+//!
+//! The device is created on first use and kept for the life of the process.
+//! A machine without a usable D3D11 GPU stores `None`, so the warp falls back
+//! to the CPU path instead of paying a device-creation attempt every frame.
+
+use std::sync::{Arc, OnceLock};
+
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+    ID3D11DeviceContext,
+};
+
+/// The private Direct3D 11 device shared by every glass warp.
+///
+/// Created once, hardware-backed, feature level `11_0`, with BGRA support so the
+/// captured wallpaper can be uploaded without a channel swizzle on the CPU.
+/// The handles stay private; later tasks drive them through the accessors.
+pub struct Device {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+}
+
+// SAFETY: the device and its immediate context are COM objects with
+// process-wide identity. Direct3D's rule is that the immediate context must
+// not be used from two threads at once; every caller of this module serializes
+// warp calls, which is what makes sharing the handle sound.
+unsafe impl Send for Device {}
+// SAFETY: as above. `&Device` only hands out the COM handles, which are
+// reference counted and safe to read from any thread.
+unsafe impl Sync for Device {}
+
+impl Device {
+    /// Returns the shared device, creating it on first use.
+    ///
+    /// `None` means this machine cannot bring up a feature level `11_0` device
+    /// with BGRA support. Creation is not retried: the answer is cached for
+    /// the process, because a failure here is a property of the GPU, not of
+    /// the frame.
+    #[allow(dead_code)] // The warp entry that calls this arrives in Task 3.
+    pub fn get() -> Option<Arc<Self>> {
+        static DEVICE: OnceLock<Option<Arc<Device>>> = OnceLock::new();
+        DEVICE
+            .get_or_init(|| Device::create().map(Arc::new))
+            .clone()
+    }
+
+    /// Creates the hardware device. Runs at most once per process.
+    #[allow(dead_code)] // Only `get` and the test call it until Task 3.
+    fn create() -> Option<Self> {
+        let mut device = None;
+        let mut context = None;
+        let levels = [D3D_FEATURE_LEVEL_11_0];
+
+        // SAFETY: `levels` outlives the call and both out-pointers point at
+        // locals that live until the call returns. A null adapter asks
+        // Direct3D to pick the default hardware adapter.
+        let created = unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&raw mut device),
+                None,
+                Some(&raw mut context),
+            )
+        };
+
+        created.ok()?;
+        Some(Self {
+            device: device?,
+            context: context?,
+        })
+    }
+
+    /// The D3D11 device handle.
+    #[allow(dead_code)] // Task 2 builds the warp pipeline from it.
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// The immediate context handle. Callers must hold the device lock.
+    #[allow(dead_code)] // Task 2 records and dispatches through it.
+    pub fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use std::sync::Arc;
+
+    use super::Device;
+
+    #[test]
+    fn device_comes_up_once() {
+        let Some(first) = Device::get() else {
+            return;
+        };
+        let second = Device::get().expect("same device");
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+}
