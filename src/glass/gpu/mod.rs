@@ -7,10 +7,8 @@
 //! pipeline and [`warp_rgba`] uploads a crop, blurs it, refracts it, and reads
 //! it back.
 
-// The warp entry is exercised by the crate's own test module; the wallpaper
-// path that calls it outside `cfg(test)` lands in the next task. Until then
-// the plain library build sees the whole pipeline as unreachable.
-#![allow(dead_code)]
+// The warp pipeline is reachable from `RawGlass::warp` through
+// [`warp_with`]; `warp_rgba` is also called directly by the GPU tests.
 
 pub mod device;
 pub mod shader;
@@ -18,5 +16,6 @@ mod warp;
 
 pub(crate) use device::Device;
 pub(crate) use shader::GlassGpu;
-#[allow(unused_imports, reason = "reached through the test module for now")]
+pub(crate) use warp::{warp_with, WarpBackend};
+#[allow(unused_imports, reason = "the app path goes through `warp_with`; only the GPU tests call the raw entry")]
 pub(crate) use warp::warp_rgba;

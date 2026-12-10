@@ -2,6 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use gpui_kit::RenderImage;
 
+use crate::glass::gpu::{warp_with, WarpBackend};
 use crate::glass::optics::{self as glass_optics, GlassShape, Rect};
 
 use super::fingerprint::fingerprint_now;
@@ -72,7 +73,9 @@ impl RawGlass {
     #[must_use]
     pub fn warp(&self, shape: GlassShape, luma: Option<f32>) -> Option<GlassBackdrop> {
         let shell = glass_optics::shell_rect(self.stage_width, shape, self.crop, self.image_scale);
-        let rgba = glass_optics::warp(
+        // The GPU draws the live glass; the oracle behind it keeps a frame
+        // coming when the private device is missing or was removed.
+        let rgba = warp_with(
             &self.rgba,
             self.width,
             self.height,
@@ -80,6 +83,7 @@ impl RawGlass {
             self.image_scale,
             self.page,
             glass_optics::FACE_BLUR_SIGMA,
+            WarpBackend::Gpu,
         )?;
         let image = render_image_rgba(self.width, self.height, &rgba)?;
         // The refracted image is the blurred crop with its edge band bent;

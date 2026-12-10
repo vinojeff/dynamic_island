@@ -5,6 +5,7 @@
     /// The crate root, so the GPU entry reads the way the brief writes it.
     #[allow(unused_imports, reason = "only the GPU tests reach for it")]
     use crate::glass;
+    use crate::glass::gpu::WarpBackend;
 
     const HALF: (f32, f32) = (210.0, 144.0); // the 420x288 card
     const RADIUS: f32 = 24.0;
@@ -575,6 +576,53 @@
         assert_eq!(gpu.len(), cpu.len());
         assert!(mean_abs(&gpu, &cpu) <= 2.0, "mean {}", mean_abs(&gpu, &cpu));
         assert!(max_abs(&gpu, &cpu) <= 8);
+    }
+
+    /// The `Cpu` backend is the oracle and nothing else: same bytes, not a
+    /// second implementation that merely agrees to within a tolerance.
+    #[test]
+    fn cpu_backend_matches_optics_warp() {
+        let src = solid_card_fixture();
+        let shell = Shell { x: 0.0, y: 0.0, width: 64.0, height: 40.0, radius: 12.0 };
+        let via = glass::gpu::warp_with(
+            &src,
+            64,
+            40,
+            shell,
+            1.0,
+            (1920.0, 1080.0),
+            0.5,
+            WarpBackend::Cpu,
+        )
+        .unwrap();
+        let direct = warp(&src, 64, 40, shell, 1.0, (1920.0, 1080.0), 0.5).unwrap();
+        assert_eq!(via, direct);
+    }
+
+    /// A GPU that cannot answer must not cost the backdrop: the `Gpu` backend
+    /// falls back to the oracle, so a machine without a usable device, or one
+    /// whose device was removed, still paints glass.
+    #[test]
+    fn gpu_backend_still_answers_when_the_gpu_cannot() {
+        let src = solid_card_fixture();
+        let shell = Shell { x: 0.0, y: 0.0, width: 64.0, height: 40.0, radius: 12.0 };
+        let direct = warp(&src, 64, 40, shell, 1.0, (1920.0, 1080.0), 0.5).unwrap();
+        let via = glass::gpu::warp_with(
+            &src,
+            64,
+            40,
+            shell,
+            1.0,
+            (1920.0, 1080.0),
+            0.5,
+            WarpBackend::Gpu,
+        )
+        .unwrap();
+        assert_eq!(via.len(), direct.len());
+        if glass::gpu::Device::get().is_none() {
+            assert_eq!(via, direct, "without a device the GPU backend is the oracle");
+        }
+        assert!(mean_abs(&via, &direct) <= 2.0, "mean {}", mean_abs(&via, &direct));
     }
 
     #[test]

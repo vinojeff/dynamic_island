@@ -29,7 +29,49 @@ use windows::Win32::Graphics::Dxgi::{
 
 use super::shader::GlassParams;
 use super::{Device, GlassGpu};
-use crate::glass::optics::Shell;
+use crate::glass::optics::{self, Shell};
+
+/// Which path one warp takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WarpBackend {
+    /// The private Direct3D device, with the CPU oracle behind it.
+    Gpu,
+    /// The CPU oracle only, which is how the tests force the fallback.
+    #[allow(dead_code, reason = "only the tests construct `Cpu`; the app path uses `Gpu`")]
+    Cpu,
+}
+
+/// Warps one crop on `backend` and returns the tight result.
+///
+/// The arguments are [`optics::warp`]'s, in its order. [`WarpBackend::Gpu`]
+/// tries [`warp_rgba`] first and falls back to the oracle when the device
+/// cannot answer — no device, an unusable size, or a latched removal — so a
+/// GPU that cannot help never costs the caller a frame. [`WarpBackend::Cpu`]
+/// is the oracle alone, which is what makes the fallback testable without a
+/// card. A bad crop bytes out only when the oracle also refuses it.
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the argument list is `optics::warp`'s, in its order, plus the backend"
+)]
+pub(crate) fn warp_with(
+    src: &[u8],
+    width: usize,
+    height: usize,
+    shell: Shell,
+    image_scale: f32,
+    page: (f32, f32),
+    blur_sigma: f32,
+    backend: WarpBackend,
+) -> Option<Vec<u8>> {
+    let cpu = || optics::warp(src, width, height, shell, image_scale, page, blur_sigma);
+    match backend {
+        WarpBackend::Gpu => {
+            warp_rgba(src, width, height, shell, image_scale, page, blur_sigma).or_else(cpu)
+        }
+        WarpBackend::Cpu => cpu(),
+    }
+}
 
 /// Threads per group along x and y, matching `[numthreads(8, 8, 1)]`.
 const GROUP: usize = 8;
