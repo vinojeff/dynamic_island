@@ -551,14 +551,20 @@
     }
 
     /// Whether this machine can bring up the warp device at all. A machine
-    /// without one skips the pixel comparisons instead of failing them.
-    fn gpu_warp_available() -> bool {
-        glass::gpu::Device::get().is_some()
+    /// without one skips the pixel comparisons instead of failing them, but says
+    /// so: a silent return would make a green run indistinguishable from a run
+    /// that compared nothing.
+    fn gpu_warp_available(test: &str) -> bool {
+        if glass::gpu::Device::get().is_some() {
+            return true;
+        }
+        eprintln!("GPU warp skipped: {test} needs a D3D11 device and this machine has none");
+        false
     }
 
     #[test]
     fn gpu_warp_matches_cpu_on_a_card() {
-        if !gpu_warp_available() {
+        if !gpu_warp_available("gpu_warp_matches_cpu_on_a_card") {
             return;
         }
         let src = solid_card_fixture(); // 64x40 RGBA8, non-zero edge pixels
@@ -573,7 +579,7 @@
 
     #[test]
     fn gpu_warp_matches_cpu_on_an_inset_capsule() {
-        if !gpu_warp_available() {
+        if !gpu_warp_available("gpu_warp_matches_cpu_on_an_inset_capsule") {
             return;
         }
         let src = gradient_fixture(); // 96x48
@@ -586,7 +592,7 @@
 
     #[test]
     fn gpu_warp_resize_does_not_keep_stale_texels() {
-        if !gpu_warp_available() {
+        if !gpu_warp_available("gpu_warp_resize_does_not_keep_stale_texels") {
             return;
         }
         // Small, then larger, then small again: the last frame must rebuild

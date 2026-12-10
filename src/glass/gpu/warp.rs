@@ -13,6 +13,7 @@
 //! context is locked for the whole upload, dispatch, and readback, so no two
 //! callers can interleave a frame on the shared device.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use windows::Win32::Graphics::Direct3D11::{
@@ -22,6 +23,9 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+};
 
 use super::shader::GlassParams;
 use super::{Device, GlassGpu};
@@ -64,6 +68,15 @@ struct Slot {
 /// video memory.
 static SLOT: Mutex<Option<Slot>> = Mutex::new(None);
 
+/// Set once Direct3D reports the process-wide device as removed.
+///
+/// A removed device cannot be brought back: Device::get() caches its handle in
+/// a OnceLock and hands out the same dead object for the rest of the process.
+/// Rebuilding the pipeline against it would fail on every frame and cost a
+/// device call per frame to find out, so the loss is latched here and later
+/// frames return None before they touch Direct3D.
+static DEVICE_REMOVED: AtomicBool = AtomicBool::new(false);
+
 /// Warps one RGBA8 crop on the GPU and returns the tight result.
 ///
 /// The arguments and the output match [`crate::glass::optics::warp`]:
@@ -71,8 +84,9 @@ static SLOT: Mutex<Option<Slot>> = Mutex::new(None);
 /// pixels per logical pixel, `page` is the logical desktop size, and
 /// `blur_sigma` is in logical pixels. Returns `None` when the buffer does not
 /// match the size, when the scale is unusable, when the machine has no usable
-/// device, or when the device was removed mid-frame. The CPU fallback belongs
-/// to the caller.
+/// device, or when the device was removed mid-frame. A removal is latched, so
+/// every later call returns `None` without rebuilding anything: the cached
+/// device is never recreated. The CPU fallback belongs to the caller.
 #[must_use]
 pub fn warp_rgba(
     src: &[u8],
@@ -87,6 +101,11 @@ pub fn warp_rgba(
         return None;
     }
     if !image_scale.is_finite() || image_scale <= 0.0 {
+        return None;
+    }
+    // A removed device is not recreated, so there is nothing to rebuild and no
+    // reason to touch Direct3D again: answer before any device call.
+    if DEVICE_REMOVED.load(Ordering::Relaxed) {
         return None;
     }
     let device = Device::get()?;
@@ -114,7 +133,10 @@ pub fn warp_rgba(
     };
     let frame = slot.run(&device.context(), src, &params);
     if frame.is_none() && slot.device_lost() {
-        // The cached handles belong to a dead device; the next call starts over.
+        // The device is gone for good: release the slot's handles, and leave
+        // the loss latched so later frames return `None` instead of rebuilding
+        // the pipeline on a dead device. `Device::get()` keeps its `OnceLock`
+        // entry; the device is not recreated.
         *cache = None;
     }
     frame
@@ -170,13 +192,26 @@ impl Slot {
         })
     }
 
-    /// Whether Direct3D has recorded a reason this device is gone.
+    /// Whether Direct3D has recorded this device as gone, latching the loss
+    /// when the reason is a removal.
     ///
-    /// A healthy device returns `S_OK`, so only a failed call means the
-    /// handles in this slot can never be used again.
+    /// A healthy device returns `S_OK`. Only a removal, reset, or hang means
+    /// the handles in this slot can never be used again; any other failure is
+    /// reported to the caller without condemning the device for the rest of the
+    /// process.
     fn device_lost(&self) -> bool {
         // SAFETY: the device handle is live; the call reads a cached status.
-        unsafe { self.device.device().GetDeviceRemovedReason() }.is_err()
+        let Err(error) = (unsafe { self.device.device().GetDeviceRemovedReason() }) else {
+            return false;
+        };
+        let code = error.code();
+        let removed = code == DXGI_ERROR_DEVICE_REMOVED
+            || code == DXGI_ERROR_DEVICE_HUNG
+            || code == DXGI_ERROR_DEVICE_RESET;
+        if removed {
+            DEVICE_REMOVED.store(true, Ordering::Relaxed);
+        }
+        removed
     }
 
     /// Runs the three dispatches and reads the result back.
