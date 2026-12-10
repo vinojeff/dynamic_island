@@ -1,32 +1,29 @@
-//! The liquid-glass warp pipeline: committed pixel-shader bytecode, the linear
-//! clamp sampler, and the constant buffer they read.
+//! The liquid-glass warp pipeline: committed compute-shader bytecode, the
+//! linear clamp sampler, and the constant buffer they read.
 //!
-//! The three `ps_5_0` blobs are compiled offline from `glass_warp.hlsl` and
-//! committed as `.cso` files beside this module, so the process links no
-//! shader compiler and loads no `d3dcompiler_47.dll`.
+//! The three `cs_5_0` blobs are compiled offline from `glass_warp.hlsl` and
+//! committed as `.cso` files beside this module, so the process links no shader
+//! compiler and loads no `d3dcompiler_47.dll`.
 //!
-//! Pass order, bound in Task 3: `Refract` samples `BlurV`'s output, never the
-//! raw crop, and the sigma it is handed is `FACE_BLUR_SIGMA * image_scale`.
-
-// The pipeline is built and tested here; Task 3 binds it to a draw, at which
-// point every accessor below stops being dead.
-#![allow(dead_code)]
+//! Pass order, run by [`super::warp_rgba`]: `Refract` samples `BlurV`'s output,
+//! never the raw crop, and the sigma it is handed is
+//! `FACE_BLUR_SIGMA * image_scale`.
 
 use windows::core::{Error, Result};
 use windows::Win32::Foundation::E_POINTER;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
     D3D11_SAMPLER_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT,
-    ID3D11Buffer, ID3D11Device, ID3D11PixelShader, ID3D11SamplerState,
+    ID3D11Buffer, ID3D11ComputeShader, ID3D11Device, ID3D11SamplerState,
 };
 
 use super::Device;
 
-/// `BlurH` bytecode, `ps_5_0`, from `glass_warp.hlsl`.
+/// `BlurH` bytecode, `cs_5_0`, from `glass_warp.hlsl`.
 const BLUR_H_BYTES: &[u8] = include_bytes!("BlurH.cso");
-/// `BlurV` bytecode, `ps_5_0`, from `glass_warp.hlsl`.
+/// `BlurV` bytecode, `cs_5_0`, from `glass_warp.hlsl`.
 const BLUR_V_BYTES: &[u8] = include_bytes!("BlurV.cso");
-/// `Refract` bytecode, `ps_5_0`, from `glass_warp.hlsl`.
+/// `Refract` bytecode, `cs_5_0`, from `glass_warp.hlsl`.
 const REFRACT_BYTES: &[u8] = include_bytes!("Refract.cso");
 
 /// The constant buffer the warp passes, matching the `Glass` cbuffer in
@@ -60,20 +57,20 @@ pub struct GlassParams {
 const PARAMS_BYTES: u32 = 48;
 const _: () = assert!(size_of::<GlassParams>() == 48);
 
-/// The immutable warp pipeline: one pixel shader per pass, one sampler, and
+/// The immutable warp pipeline: one compute shader per pass, one sampler, and
 /// the constant buffer.
 ///
-/// It owns no textures and records no draws; those belong to the frame that
-/// calls it. The frame must run `BlurH`, then `BlurV`, then `Refract`, and
+/// It owns no textures and records no dispatches; those belong to the frame
+/// that calls it. The frame must run `BlurH`, then `BlurV`, then `Refract`, and
 /// `Refract` samples `BlurV`'s output, never the raw crop. The blur sigma it
 /// uploads is `FACE_BLUR_SIGMA * image_scale`.
 pub struct GlassGpu {
     /// Horizontal half of the separable Gaussian blur.
-    pub(crate) blur_h: ID3D11PixelShader,
+    pub(crate) blur_h: ID3D11ComputeShader,
     /// Vertical half of the separable Gaussian blur.
-    pub(crate) blur_v: ID3D11PixelShader,
+    pub(crate) blur_v: ID3D11ComputeShader,
     /// The SDF edge displacement.
-    pub(crate) refract: ID3D11PixelShader,
+    pub(crate) refract: ID3D11ComputeShader,
     /// Bilinear, clamp-to-edge, for every sampling the warp does.
     pub(crate) sampler: ID3D11SamplerState,
     /// The `Glass` constant buffer.
@@ -81,7 +78,7 @@ pub struct GlassGpu {
 }
 
 impl GlassGpu {
-    /// Creates the three pixel shaders from the committed bytecode, plus the
+    /// Creates the three compute shaders from the committed bytecode, plus the
     /// sampler and the constant buffer, on `device`.
     ///
     /// # Errors
@@ -91,23 +88,23 @@ impl GlassGpu {
     pub fn new(device: &Device) -> Result<Self> {
         let handle = device.device();
         Ok(Self {
-            blur_h: create_pixel_shader(handle, BLUR_H_BYTES)?,
-            blur_v: create_pixel_shader(handle, BLUR_V_BYTES)?,
-            refract: create_pixel_shader(handle, REFRACT_BYTES)?,
+            blur_h: create_compute_shader(handle, BLUR_H_BYTES)?,
+            blur_v: create_compute_shader(handle, BLUR_V_BYTES)?,
+            refract: create_compute_shader(handle, REFRACT_BYTES)?,
             sampler: create_sampler(handle)?,
             params: create_params(handle)?,
         })
     }
 }
 
-/// Wraps already-compiled `ps_5_0` bytecode in a pixel shader.
-fn create_pixel_shader(device: &ID3D11Device, bytecode: &[u8]) -> Result<ID3D11PixelShader> {
-    let mut shader: Option<ID3D11PixelShader> = None;
+/// Wraps already-compiled `cs_5_0` bytecode in a compute shader.
+fn create_compute_shader(device: &ID3D11Device, bytecode: &[u8]) -> Result<ID3D11ComputeShader> {
+    let mut shader: Option<ID3D11ComputeShader> = None;
     // SAFETY: `bytecode` is a Rust slice whose length is passed alongside it,
-    // and `CreatePixelShader` copies the bytes into the shader object.
+    // and `CreateComputeShader` copies the bytes into the shader object.
     // `shader` is a local out-parameter.
     unsafe {
-        device.CreatePixelShader(bytecode, None, Some(&raw mut shader))?;
+        device.CreateComputeShader(bytecode, None, Some(&raw mut shader))?;
     }
     shader.ok_or_else(|| Error::from_hresult(E_POINTER))
 }

@@ -45,7 +45,6 @@ impl Device {
     /// with BGRA support. Creation is not retried: the answer is cached for
     /// the process, because a failure here is a property of the GPU, not of
     /// the frame.
-    #[allow(dead_code)] // The warp entry that calls this arrives in Task 3.
     pub fn get() -> Option<Arc<Self>> {
         static DEVICE: OnceLock<Option<Arc<Device>>> = OnceLock::new();
         DEVICE
@@ -54,7 +53,6 @@ impl Device {
     }
 
     /// Creates the hardware device. Runs at most once per process.
-    #[allow(dead_code)] // Only `get` and the test call it until Task 3.
     fn create() -> Option<Self> {
         let mut device = None;
         let mut context = None;
@@ -88,7 +86,6 @@ impl Device {
     ///
     /// Device-level calls (creating textures, samplers, shaders) are
     /// free-threaded, so no lock is needed here.
-    #[allow(dead_code)] // Task 2 builds the warp pipeline from it.
     pub fn device(&self) -> &ID3D11Device {
         &self.device
     }
@@ -103,7 +100,6 @@ impl Device {
     /// A panic while a guard was held leaves the lock poisoned. The context
     /// holds no Rust-side invariants that such a panic could break, so the
     /// poison is cleared rather than propagated.
-    #[allow(dead_code)] // Task 2 records and dispatches through it.
     pub fn context(&self) -> MutexGuard<'_, ID3D11DeviceContext> {
         self.context.lock().unwrap_or_else(PoisonError::into_inner)
     }

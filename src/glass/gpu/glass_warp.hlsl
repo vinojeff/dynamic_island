@@ -1,17 +1,24 @@
 // Liquid-glass warp for the desktop island.
 //
-// Three pixel-shader entry points, all ps_5_0:
+// Three compute-shader entry points, all cs_5_0, one thread per output pixel:
 //   BlurH / BlurV  separable Gaussian, taps clamped to the crop edge
 //   Refract        the rounded-rect SDF edge displacement, ported literally
 //                  from src/glass/optics/sdf.rs
 //
-// The render target is the crop at 1:1, so SV_Position is already in image
-// pixels and lands on pixel centers (x + 0.5, y + 0.5).
+// A compute dispatch replaces a rasterized pass: the glass warp runs on its own
+// device with no swap chain and no vertex stage, and a typed UAV store into
+// R8G8B8A8_UNORM keeps the intermediate exactly as wide as the crop.
 //
-// Pass order, bound in Task 3: Refract's g_src is BlurV's output, never the
-// raw crop. The sigma the blur is handed is FACE_BLUR_SIGMA * image_scale.
+// Pass order is fixed: Refract's g_src is BlurV's output, never the raw crop.
+// The sigma the blur is handed is FACE_BLUR_SIGMA * image_scale.
+//
+// Blobs, one per entry, committed beside this file, compiled at build time:
+//   fxc /T cs_5_0 /E BlurH   /O3 glass_warp.hlsl /Fo BlurH.cso
+//   fxc /T cs_5_0 /E BlurV   /O3 glass_warp.hlsl /Fo BlurV.cso
+//   fxc /T cs_5_0 /E Refract /O3 glass_warp.hlsl /Fo Refract.cso
 
 Texture2D<float4> g_src : register(t0);
+RWTexture2D<float4> g_dst : register(u0);
 SamplerState g_sampler : register(s0);
 
 cbuffer Glass : register(b0) {
@@ -24,6 +31,8 @@ cbuffer Glass : register(b0) {
     float  blur_sigma;  // already multiplied by image_scale
     float  _pad;
 };
+
+static const uint2 GROUP = uint2(8, 8);
 
 // Copied verbatim from src/glass/optics/sdf.rs.
 static const float EDGE_INTENSITY = 0.035;
@@ -132,23 +141,48 @@ float4 blur_along(float2 uv, float2 dir) {
     return sum / weight_sum;
 }
 
-float4 BlurH(float4 pos : SV_Position) : SV_Target {
-    return blur_along(pos.xy / src_size, float2(1.0, 0.0));
+// The thread's pixel center in image pixels, or false for a thread outside the
+// crop when the size is not a multiple of the group size.
+bool thread_center(uint3 id, out float2 center) {
+    center = float2(id.xy) + 0.5;
+    return all(id.xy < (uint2)src_size);
 }
 
-float4 BlurV(float4 pos : SV_Position) : SV_Target {
-    return blur_along(pos.xy / src_size, float2(0.0, 1.0));
+[numthreads(8, 8, 1)]
+void BlurH(uint3 id : SV_DispatchThreadID) {
+    float2 center;
+    if (thread_center(id, center)) {
+        g_dst[id.xy] = blur_along(center / src_size, float2(1.0, 0.0));
+    }
 }
 
-float4 Refract(float4 pos : SV_Position) : SV_Target {
+[numthreads(8, 8, 1)]
+void BlurV(uint3 id : SV_DispatchThreadID) {
+    float2 center;
+    if (thread_center(id, center)) {
+        g_dst[id.xy] = blur_along(center / src_size, float2(0.0, 1.0));
+    }
+}
+
+[numthreads(8, 8, 1)]
+void Refract(uint3 id : SV_DispatchThreadID) {
+    float2 p_img;
+    if (!thread_center(id, p_img)) {
+        return;
+    }
     // The SDF math is in logical pixels; the crop is in image pixels.
     float scale = max(image_scale, 1e-6);
-    float2 p_img = pos.xy;
     float2 p_logical = (p_img - (origin + half_px)) / scale;
     float2 offset_logical;
+    // A rejected pixel is the blurred texel itself, so its sample is the pixel
+    // centre and lands on texel (x, y) exactly.
     float2 uv = p_img / src_size;
     if (refraction_offset(p_logical, half_px / scale, radius_px / scale, page, offset_logical)) {
-        uv = (p_img + offset_logical * scale) / src_size;
+        // The CPU oracle resamples in texel-centre-at-integer space, where the
+        // value of texel k sits at coordinate k, while Direct3D puts it at
+        // (k + 0.5) / size. The displaced coordinate therefore carries an extra
+        // half texel; without it every hard edge lands half a texel off.
+        uv = (p_img + offset_logical * scale + 0.5) / src_size;
     }
-    return g_src.SampleLevel(g_sampler, uv, 0.0);
+    g_dst[id.xy] = g_src.SampleLevel(g_sampler, uv, 0.0);
 }

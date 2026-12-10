@@ -2,6 +2,10 @@
 
     use super::*;
 
+    /// The crate root, so the GPU entry reads the way the brief writes it.
+    #[allow(unused_imports, reason = "only the GPU tests reach for it")]
+    use crate::glass;
+
     const HALF: (f32, f32) = (210.0, 144.0); // the 420x288 card
     const RADIUS: f32 = 24.0;
 
@@ -478,4 +482,129 @@
             }
         }
         assert_eq!(actual, expected, "row chunks must not shift a sample");
+    }
+
+    /// An RGBA8 crop whose channels change across the whole frame, so a blur
+    /// or a resample that is off by a texel shows up instead of hiding in a
+    /// flat colour.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the channel value is divided into 0..=255 by construction"
+    )]
+    fn gradient(width: usize, height: usize) -> Vec<u8> {
+        let x_span = u32::try_from(width).unwrap_or(1).max(1);
+        let y_span = u32::try_from(height).unwrap_or(1).max(1);
+        let mut out = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let x = u32::try_from(x).unwrap_or(0);
+                let y = u32::try_from(y).unwrap_or(0);
+                out.extend_from_slice(&[
+                    (x * 255 / x_span) as u8,
+                    (y * 255 / y_span) as u8,
+                    ((x + y) * 255 / (x_span + y_span)) as u8,
+                    255,
+                ]);
+            }
+        }
+        out
+    }
+
+    /// A 64x40 card crop: a gradient face under a bright, non-zero rim, so the
+    /// edge band has real contrast to bend.
+    fn solid_card_fixture() -> Vec<u8> {
+        let mut out = gradient(64, 40);
+        for (index, pixel) in out.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (index % 64, index / 64);
+            if x < 3 || y < 3 || x >= 61 || y >= 37 {
+                pixel.copy_from_slice(&[240, 240, 240, 255]);
+            }
+        }
+        out
+    }
+
+    /// A 96x48 crop the inset capsule shell does not fill.
+    fn gradient_fixture() -> Vec<u8> {
+        gradient(96, 48)
+    }
+
+    #[allow(clippy::cast_precision_loss, reason = "channel differences fit f32")]
+    fn mean_abs(left: &[u8], right: &[u8]) -> f32 {
+        let (sum, count) = left
+            .iter()
+            .zip(right)
+            .fold((0u64, 0u64), |(sum, count), (&a, &b)| {
+                (sum + u64::from(a.abs_diff(b)), count + 1)
+            });
+        if count == 0 {
+            return 0.0;
+        }
+        sum as f32 / count as f32
+    }
+
+    fn max_abs(left: &[u8], right: &[u8]) -> u8 {
+        left.iter()
+            .zip(right)
+            .map(|(&a, &b)| a.abs_diff(b))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether this machine can bring up the warp device at all. A machine
+    /// without one skips the pixel comparisons instead of failing them.
+    fn gpu_warp_available() -> bool {
+        glass::gpu::Device::get().is_some()
+    }
+
+    #[test]
+    fn gpu_warp_matches_cpu_on_a_card() {
+        if !gpu_warp_available() {
+            return;
+        }
+        let src = solid_card_fixture(); // 64x40 RGBA8, non-zero edge pixels
+        let shell = Shell { x: 0.0, y: 0.0, width: 64.0, height: 40.0, radius: 12.0 };
+        let cpu = warp(&src, 64, 40, shell, 1.0, (1920.0, 1080.0), 0.5).unwrap();
+        let gpu = glass::gpu::warp_rgba(&src, 64, 40, shell, 1.0, (1920.0, 1080.0), 0.5)
+            .unwrap();
+        assert_eq!(gpu.len(), cpu.len());
+        assert!(mean_abs(&gpu, &cpu) <= 2.0, "mean {}", mean_abs(&gpu, &cpu));
+        assert!(max_abs(&gpu, &cpu) <= 8);
+    }
+
+    #[test]
+    fn gpu_warp_matches_cpu_on_an_inset_capsule() {
+        if !gpu_warp_available() {
+            return;
+        }
+        let src = gradient_fixture(); // 96x48
+        let shell = Shell { x: 16.0, y: 8.0, width: 64.0, height: 32.0, radius: 16.0 };
+        let cpu = warp(&src, 96, 48, shell, 2.0, (2560.0, 1440.0), 0.5).unwrap();
+        let gpu = glass::gpu::warp_rgba(&src, 96, 48, shell, 2.0, (2560.0, 1440.0), 0.5).unwrap();
+        assert!(mean_abs(&gpu, &cpu) <= 2.0);
+        assert!(max_abs(&gpu, &cpu) <= 8);
+    }
+
+    #[test]
+    fn gpu_warp_resize_does_not_keep_stale_texels() {
+        if !gpu_warp_available() {
+            return;
+        }
+        // Small, then larger, then small again: the last frame must rebuild
+        // from its own crop rather than keep the larger frame's texels.
+        let small = gradient(48, 32);
+        let large = gradient(128, 72);
+        let small_shell = Shell { x: 4.0, y: 4.0, width: 40.0, height: 24.0, radius: 8.0 };
+        let large_shell = Shell { x: 8.0, y: 6.0, width: 112.0, height: 60.0, radius: 16.0 };
+        let page = (1280.0, 800.0);
+
+        let first = glass::gpu::warp_rgba(&small, 48, 32, small_shell, 1.0, page, 0.5).unwrap();
+        let bigger = glass::gpu::warp_rgba(&large, 128, 72, large_shell, 1.0, page, 0.5).unwrap();
+        let again = glass::gpu::warp_rgba(&small, 48, 32, small_shell, 1.0, page, 0.5).unwrap();
+
+        assert_eq!(bigger.len(), 128 * 72 * 4);
+        let cpu = warp(&small, 48, 32, small_shell, 1.0, page, 0.5).unwrap();
+        assert_eq!(again.len(), cpu.len());
+        assert!(mean_abs(&again, &cpu) <= 2.0, "mean {}", mean_abs(&again, &cpu));
+        assert!(max_abs(&again, &cpu) <= 8);
+        assert_eq!(first, again, "the cached textures kept the larger crop's texels");
     }
