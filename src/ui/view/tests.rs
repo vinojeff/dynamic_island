@@ -22,6 +22,41 @@
         assert_eq!(live_install(card, card, 5, 5, Some(card)), LiveInstall::Replace);
     }
 
+    fn backdrop_baked_as(shape: GlassShape) -> Arc<wallpaper::GlassBackdrop> {
+        let image = Arc::new(gpui_kit::RenderImage::new(smallvec::smallvec![
+            image::Frame::new(image::RgbaImage::new(2, 2))
+        ]));
+        Arc::new(wallpaper::GlassBackdrop {
+            image: Arc::clone(&image),
+            flat: image,
+            luma: 0.5,
+            crop: crate::glass::optics::Rect { x: 0.0, y: 0.0, width: 2.0, height: 2.0 },
+            shape,
+            generation: 0,
+        })
+    }
+
+    /// The lens paints refraction for any installed backdrop, whatever shape
+    /// it was baked for. Comparing shapes here instead would let a regression
+    /// put the dark wash back over a live warp while the shell morphs.
+    #[test]
+    fn lens_refracted_holds_for_a_backdrop_baked_for_another_shape() {
+        let card = card();
+        let live = GlassShape { width: card.width + 4.0, ..card };
+        let baked = GlassShape::from(island::resting(IslandState::Capsule));
+        assert!(
+            !glass_optics::same_shape(baked, live),
+            "the installed shape must fail `same_shape` against the live one"
+        );
+        let mut view = IslandView::new();
+        assert!(!view.lens_refracted(), "no backdrop means the wash paints");
+        view.glass = Some(backdrop_baked_as(baked));
+        assert!(
+            view.lens_refracted(),
+            "an installed backdrop paints refraction regardless of its shape"
+        );
+    }
+
     #[test]
     fn a_sub_pixel_baked_shape_still_counts_as_matching() {
         let card = card();

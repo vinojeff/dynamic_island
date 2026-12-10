@@ -63,9 +63,9 @@ fn lens_opacity_for_height(height: f32) -> f32 {
 /// The crop is warped on the producer side (`RawGlass::warp`); this only
 /// clips the shell out of the crop's natural rect. Every backdrop that
 /// carries a warp paints its refraction, including mid-morph frames (see
-/// [`lens_image`]); `fading` is the plain backdrop that a newly matching warp
-/// has just replaced, plus the cross-fade progress — the refraction blends in
-/// so the landing never snaps. Empty when the opacity ramp or the fade says
+/// [`lens_image`]); `fading` is the previous refraction a newly matching warp
+/// has just replaced — not a flat crop — plus the cross-fade progress, so the
+/// landing never snaps. Empty when the opacity ramp or the fade says
 /// so; the fallback wash in [`layers`] takes over when no backdrop exists.
 pub(super) fn lens(
     shape: island::Morph,
