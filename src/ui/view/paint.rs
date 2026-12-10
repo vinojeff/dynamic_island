@@ -60,16 +60,16 @@ impl IslandView {
             sessions_open: self.sessions_open,
             perf: self.perf.clone(),
             page_slide: self.page_slide,
-            lens_refracted: self.lens_refracted(self.shown.shape.get()),
+            lens_refracted: self.lens_refracted(),
         }
     }
 
-    /// Whether the installed backdrop was baked for `shape`, so the lens
-    /// paints refraction rather than the plain crop.
-    pub(super) fn lens_refracted(&self, shape: Morph) -> bool {
-        self.glass.as_ref().is_some_and(|backdrop| {
-            glass_optics::same_shape(backdrop.shape, GlassShape::from(shape))
-        })
+    /// Whether a backdrop is on screen, so the lens paints refraction rather
+    /// than the plain crop. The lens no longer falls back to the flat image
+    /// while the shape moves, so the installed backdrop's own shape does not
+    /// matter here: any backdrop means the shell gets refraction, not a wash.
+    pub(super) fn lens_refracted(&self) -> bool {
+        self.glass.is_some()
     }
 
     #[allow(clippy::too_many_lines)]
@@ -167,7 +167,7 @@ impl IslandView {
                 &Face {
                     shape,
                     state: motion.to,
-                    lens_refracted: self.lens_refracted(shape),
+                    lens_refracted: self.lens_refracted(),
                     ..face_now.clone()
                 },
                 &card_clicks,
@@ -186,7 +186,7 @@ impl IslandView {
             paint(
                 &Face {
                     shape: island::resting(self.state),
-                    lens_refracted: self.lens_refracted(island::resting(self.state)),
+                    lens_refracted: self.lens_refracted(),
                     ..face_now.clone()
                 },
                 &card_clicks,
