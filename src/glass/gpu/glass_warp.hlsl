@@ -7,6 +7,9 @@
 //
 // The render target is the crop at 1:1, so SV_Position is already in image
 // pixels and lands on pixel centers (x + 0.5, y + 0.5).
+//
+// Pass order, bound in Task 3: Refract's g_src is BlurV's output, never the
+// raw crop. The sigma the blur is handed is FACE_BLUR_SIGMA * image_scale.
 
 Texture2D<float4> g_src : register(t0);
 SamplerState g_sampler : register(s0);
