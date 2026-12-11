@@ -249,6 +249,13 @@ impl IslandView {
             (Arc::clone(old), glass::fade_progress(millis_now().saturating_sub(*start)))
         });
         let fading = fading.as_ref().map(|(old, t)| (old, *t));
+        let ends = self
+            .shown
+            .motion
+            .as_ref()
+            .filter(|motion| motion.generation == generation)
+            .and_then(|motion| self.morph_ends(motion));
+        let ends = ends.as_ref().map(|(from, to, t)| (from, to, *t));
 
         div()
             .size_full()
@@ -265,7 +272,7 @@ impl IslandView {
                 view.on_arrow(event, cx);
             }))
             // The lens paints first so the shell sits on top of it.
-            .child(glass::lens(lens_shape, self.glass.as_ref(), fading))
+            .child(glass::lens(lens_shape, self.glass.as_ref(), fading, ends))
             .child(island)
     }
 }

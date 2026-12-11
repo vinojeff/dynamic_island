@@ -71,6 +71,7 @@ pub(super) fn lens(
     shape: island::Morph,
     backdrop: Option<&Arc<wallpaper::GlassBackdrop>>,
     fading: Option<(&Arc<wallpaper::GlassBackdrop>, f32)>,
+    ends: Option<(&Arc<wallpaper::GlassBackdrop>, &Arc<wallpaper::GlassBackdrop>, f32)>,
 ) -> gpui_kit::Div {
     let height_opacity = lens_opacity_for_height(shape.height);
     // `chrome::paint` hands the tucked line to `line_glass`, which paints
@@ -80,6 +81,13 @@ pub(super) fn lens(
         return div().absolute().inset_0();
     }
     let mut base = div().absolute().inset_0().opacity(height_opacity);
+    // A morph whose two resting warps are already baked blends those, so the
+    // edge is bent for the shape it is leaving and the shape it is reaching
+    // before the shell moves. The live frame is not used for that blend.
+    if let Some((from, to, t)) = ends {
+        base = base.child(lens_canvas(Arc::clone(from), shape, 1.0 - t));
+        return base.child(lens_canvas(Arc::clone(to), shape, t));
+    }
     let (fading_backdrop, t) = match fading {
         Some((old, t)) if t < 1.0 => (Some(Arc::clone(old)), t),
         _ => (None, 1.0),
@@ -318,7 +326,7 @@ mod tests {
         let measured = Rc::new(Cell::new((0.0f32, 0.0f32)));
         let image = backdrop();
         let slot = Rc::clone(&measured);
-        let lens = super::lens(island::resting(IslandState::Card), Some(&image), None)
+        let lens = super::lens(island::resting(IslandState::Card), Some(&image), None, None)
             .on_children_prepainted(move |children, _, _| {
                 if let Some(bounds) = children.last() {
                     slot.set((f32::from(bounds.size.width), f32::from(bounds.size.height)));

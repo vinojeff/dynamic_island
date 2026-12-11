@@ -163,8 +163,8 @@ fn device_is_gone(device: &Device) -> bool {
 
 /// Set once Direct3D reports the process-wide device as removed.
 ///
-/// A removed device cannot be brought back: Device::get() caches its handle in
-/// a OnceLock and hands out the same dead object for the rest of the process.
+/// A removed device cannot be brought back: `Device::get()` caches its handle in
+/// a `OnceLock` and hands out the same dead object for the rest of the process.
 /// Rebuilding the pipeline against it would fail on every frame and cost a
 /// device call per frame to find out, so the loss is latched here and later
 /// frames return None before they touch Direct3D.

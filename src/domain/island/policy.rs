@@ -3,7 +3,7 @@ use super::{
 };
 
 /// The three presentations of the island. The card is sticky; the capsule is not.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum IslandState {
     /// A thin glass line parked on the top edge.
     Line,

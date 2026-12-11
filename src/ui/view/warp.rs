@@ -55,8 +55,7 @@ impl IslandView {
                     let raw = Arc::new(raw);
                     view.static_raw = Some(Arc::clone(&raw));
                     view.static_generation = epoch;
-                    let shape = GlassShape::from(view.shown.shape.get());
-                    view.request_warp(raw, shape, WarpDest::Static, cx);
+                    view.prebake_resting(&raw, WarpDest::Static, cx);
                 } else {
                     view.static_raw = None;
                     view.static_glass = None;
@@ -91,6 +90,84 @@ impl IslandView {
         }
         self.warps.mark_started(&request);
         self.spawn_warp(request, cx);
+    }
+
+    /// Bakes the three resting shapes of the crop now on screen, without
+    /// taking the queue's single in-flight slot.
+    ///
+    /// A morph blends the warp of the state it leaves into the warp of the
+    /// state it reaches. Those have to exist before the shell moves, so each
+    /// new crop bakes all three up front. The one matching the shape on screen
+    /// also installs; the other two wait in `resting`.
+    pub(super) fn prebake_resting(&mut self, raw: &Arc<wallpaper::RawGlass>, dest: WarpDest, cx: &mut Context<Self>) {
+        self.resting.clear();
+        let luma = match dest {
+            WarpDest::Live => Some(self.glass_luma),
+            WarpDest::Static => None,
+        };
+        for state in [IslandState::Line, IslandState::Capsule, IslandState::Card] {
+            let shape = GlassShape::from(island::resting(state));
+            let ticket = self.warps.side_ticket();
+            let request = WarpRequest {
+                raw: Arc::clone(raw),
+                shape,
+                dest,
+                generation: raw.generation,
+                ticket,
+            };
+            let raw = Arc::clone(raw);
+            cx.spawn(async move |view, cx| {
+                let built = cx.background_executor().spawn(async move { raw.warp(shape, luma) }).await;
+                view.update(cx, |view, cx| view.finish_resting(state, &request, built, cx)).ok();
+            })
+            .detach();
+        }
+    }
+
+    /// Stores one prebaked resting warp. The shape that is on screen also
+    /// installs, so the first crop still has something to paint.
+    pub(super) fn finish_resting(
+        &mut self,
+        state: IslandState,
+        request: &WarpRequest,
+        built: Option<wallpaper::GlassBackdrop>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(backdrop) = built else {
+            return;
+        };
+        let current = request.dest == WarpDest::Live
+            && self.live.is_live()
+            && self.last_live_raw.as_ref().is_some_and(|raw| raw.generation == request.generation);
+        let current = current
+            || (request.dest == WarpDest::Static
+                && !self.live.is_live()
+                && request.generation == self.static_generation);
+        if !current {
+            return;
+        }
+        let backdrop = Arc::new(backdrop);
+        self.resting.insert(state, Arc::clone(&backdrop));
+        if glass_optics::same_shape(request.shape, self.live_shape()) {
+            self.glass_luma = backdrop.luma;
+            if request.dest == WarpDest::Live {
+                self.install_live_warp(backdrop, request.generation);
+            } else {
+                self.install_static_warp(backdrop);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The two resting warps a morph blends, when both are already baked for
+    /// the crop on screen. `progress` is the morph's eased position.
+    pub(super) fn morph_ends(&self, motion: &Motion) -> Option<(Arc<wallpaper::GlassBackdrop>, Arc<wallpaper::GlassBackdrop>, f32)> {
+        let from = self.resting.get(&motion.from)?;
+        let to = self.resting.get(&motion.to)?;
+        let (_, raw) = frame_shape(motion);
+        let duration_done = raw.clamp(0.0, 1.0);
+        let progress = ease_out_quint()(duration_done);
+        Some((Arc::clone(from), Arc::clone(to), progress))
     }
 
     /// Runs one warp on the background executor. `raw` and `shape` are cloned
@@ -472,7 +549,15 @@ impl IslandView {
         self.apply_live(action, cx);
         let mut changed = false;
         if let Some(frame) = frame {
+            let raw = frame.raw.clone();
+            let generation_moved = self
+                .last_live_raw
+                .as_ref()
+                .is_none_or(|old| old.generation != raw.generation);
             self.last_live_raw = Some(frame.raw);
+            if generation_moved {
+                self.prebake_resting(&raw, WarpDest::Live, cx);
+            }
             if (self.glass_luma - frame.luma).abs() > f32::EPSILON {
                 changed = true; // the scrim follows the smoothed luma
             }
