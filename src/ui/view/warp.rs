@@ -100,7 +100,9 @@ impl IslandView {
     /// new crop bakes all three up front. The one matching the shape on screen
     /// also installs; the other two wait in `resting`.
     pub(super) fn prebake_resting(&mut self, raw: &Arc<wallpaper::RawGlass>, dest: WarpDest, cx: &mut Context<Self>) {
-        self.resting.clear();
+        // Drop only the warps of a previous crop. Clearing unconditionally
+        // would erase an end that already landed while its sibling is still baking.
+        self.resting.retain(|_, backdrop| backdrop.generation == raw.generation);
         let luma = match dest {
             WarpDest::Live => Some(self.glass_luma),
             WarpDest::Static => None,
@@ -550,12 +552,12 @@ impl IslandView {
         let mut changed = false;
         if let Some(frame) = frame {
             let raw = frame.raw.clone();
-            let generation_moved = self
-                .last_live_raw
-                .as_ref()
-                .is_none_or(|old| old.generation != raw.generation);
+            // Generation bumps on every captured frame. The resting warps only
+            // need a new bake when the crop itself moved; rebuilding them per
+            // frame clears the pair a morph is about to blend.
+            let crop_moved = self.last_live_raw.as_ref().is_none_or(|old| !old.same_geometry(&raw));
             self.last_live_raw = Some(frame.raw);
-            if generation_moved {
+            if crop_moved || self.resting.len() < 3 {
                 self.prebake_resting(&raw, WarpDest::Live, cx);
             }
             if (self.glass_luma - frame.luma).abs() > f32::EPSILON {
