@@ -138,13 +138,16 @@ impl IslandView {
         let Some(backdrop) = built else {
             return;
         };
-        let current = request.dest == WarpDest::Live
-            && self.live.is_live()
-            && self.last_live_raw.as_ref().is_some_and(|raw| raw.generation == request.generation);
-        let current = current
-            || (request.dest == WarpDest::Static
-                && !self.live.is_live()
-                && request.generation == self.static_generation);
+        // Match the request against the crop it was baked from. Gating the
+        // live dest on `is_live()` drops the bake when capture has already
+        // failed over to the wallpaper, which is the only crop on screen then.
+        let current = match request.dest {
+            WarpDest::Live => self
+                .last_live_raw
+                .as_ref()
+                .is_some_and(|raw| raw.generation == request.generation),
+            WarpDest::Static => request.generation == self.static_generation,
+        };
         if !current {
             return;
         }
@@ -496,6 +499,11 @@ impl IslandView {
             self.live_on = live;
             if !live {
                 self.restore_static_glass();
+                // The resting pair was baked for the live crop and is about to
+                // be thrown away with it. Ask the static poll to bake the
+                // wallpaper's three resting shapes on its next tick.
+                self.resting.clear();
+                self.glass_fingerprint = None;
                 return true;
             }
         }
