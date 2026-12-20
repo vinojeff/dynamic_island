@@ -143,9 +143,10 @@ impl GraphicsCaptureApiHandler for LiveHandler {
             generation,
             flat: OnceLock::new(),
         });
-        // The capture thread warps with the newest shape; the view re-warps
-        // the kept raw when only the shape moved. A moving morph is left
-        // unwarped: the paint side would show the plain crop anyway.
+        // The capture thread warps with the newest shape, and every bake it
+        // publishes is installed, mid-morph included. A shape-only move (the
+        // desktop did not change, so WGC sends no frame) is re-warped from the
+        // kept raw by `poll_warp`, on every tick, morph or not.
         let warped = if spec.warp {
             raw.warp(spec.shape, None).map(Arc::new)
         } else {

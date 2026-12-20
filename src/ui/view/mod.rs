@@ -181,6 +181,10 @@ pub struct IslandView {
     live_glass_generation: u64,
     /// The previous backdrop, cross-faded out after a warp lands.
     fading_glass: Option<(std::sync::Arc<wallpaper::GlassBackdrop>, u64)>,
+    /// Resting warps kept beside the one on screen, so a morph can blend the
+    /// shape it leaves into the shape it reaches without waiting for a bake.
+    /// Keyed by the resting state. A new crop clears the map.
+    resting: std::collections::HashMap<IslandState, std::sync::Arc<wallpaper::GlassBackdrop>>,
     /// Pending, in-flight, and failed glass warps. Install rules live in
     /// [`Self::finish_warp`].
     warps: WarpQueue,
@@ -257,6 +261,7 @@ impl IslandView {
             last_live_raw: None,
             live_glass_generation: 0,
             fading_glass: None,
+            resting: std::collections::HashMap::new(),
             warps: WarpQueue::default(),
             live: live_glass::LiveGlass::new(),
             static_glass: None,

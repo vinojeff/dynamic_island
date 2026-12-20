@@ -55,8 +55,7 @@ impl IslandView {
                     let raw = Arc::new(raw);
                     view.static_raw = Some(Arc::clone(&raw));
                     view.static_generation = epoch;
-                    let shape = GlassShape::from(view.shown.shape.get());
-                    view.request_warp(raw, shape, WarpDest::Static, cx);
+                    view.prebake_resting(&raw, WarpDest::Static, cx);
                 } else {
                     view.static_raw = None;
                     view.static_glass = None;
@@ -91,6 +90,89 @@ impl IslandView {
         }
         self.warps.mark_started(&request);
         self.spawn_warp(request, cx);
+    }
+
+    /// Bakes the three resting shapes of the crop now on screen, without
+    /// taking the queue's single in-flight slot.
+    ///
+    /// A morph blends the warp of the state it leaves into the warp of the
+    /// state it reaches. Those have to exist before the shell moves, so each
+    /// new crop bakes all three up front. The one matching the shape on screen
+    /// also installs; the other two wait in `resting`.
+    pub(super) fn prebake_resting(&mut self, raw: &Arc<wallpaper::RawGlass>, dest: WarpDest, cx: &mut Context<Self>) {
+        // Drop only the warps of a previous crop. Clearing unconditionally
+        // would erase an end that already landed while its sibling is still baking.
+        self.resting.retain(|_, backdrop| backdrop.generation == raw.generation);
+        let luma = match dest {
+            WarpDest::Live => Some(self.glass_luma),
+            WarpDest::Static => None,
+        };
+        for state in [IslandState::Line, IslandState::Capsule, IslandState::Card] {
+            let shape = GlassShape::from(island::resting(state));
+            let ticket = self.warps.side_ticket();
+            let request = WarpRequest {
+                raw: Arc::clone(raw),
+                shape,
+                dest,
+                generation: raw.generation,
+                ticket,
+            };
+            let raw = Arc::clone(raw);
+            cx.spawn(async move |view, cx| {
+                let built = cx.background_executor().spawn(async move { raw.warp(shape, luma) }).await;
+                view.update(cx, |view, cx| view.finish_resting(state, &request, built, cx)).ok();
+            })
+            .detach();
+        }
+    }
+
+    /// Stores one prebaked resting warp. The shape that is on screen also
+    /// installs, so the first crop still has something to paint.
+    pub(super) fn finish_resting(
+        &mut self,
+        state: IslandState,
+        request: &WarpRequest,
+        built: Option<wallpaper::GlassBackdrop>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(backdrop) = built else {
+            return;
+        };
+        // Match the request against the crop it was baked from. Gating the
+        // live dest on `is_live()` drops the bake when capture has already
+        // failed over to the wallpaper, which is the only crop on screen then.
+        let current = match request.dest {
+            WarpDest::Live => self
+                .last_live_raw
+                .as_ref()
+                .is_some_and(|raw| raw.generation == request.generation),
+            WarpDest::Static => request.generation == self.static_generation,
+        };
+        if !current {
+            return;
+        }
+        let backdrop = Arc::new(backdrop);
+        self.resting.insert(state, Arc::clone(&backdrop));
+        if glass_optics::same_shape(request.shape, self.live_shape()) {
+            self.glass_luma = backdrop.luma;
+            if request.dest == WarpDest::Live {
+                self.install_live_warp(backdrop, request.generation);
+            } else {
+                self.install_static_warp(backdrop);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The two resting warps a morph blends, when both are already baked for
+    /// the crop on screen. `progress` is the morph's eased position.
+    pub(super) fn morph_ends(&self, motion: &Motion) -> Option<(Arc<wallpaper::GlassBackdrop>, Arc<wallpaper::GlassBackdrop>, f32)> {
+        let from = self.resting.get(&motion.from)?;
+        let to = self.resting.get(&motion.to)?;
+        let (_, raw) = frame_shape(motion);
+        let duration_done = raw.clamp(0.0, 1.0);
+        let progress = ease_out_quint()(duration_done);
+        Some((Arc::clone(from), Arc::clone(to), progress))
     }
 
     /// Runs one warp on the background executor. `raw` and `shape` are cloned
@@ -165,10 +247,15 @@ impl IslandView {
         self.start_pending_warp(cx);
     }
 
-    /// Installs a live warp unless it is baked for another shape or older than
-    /// the glass on screen. A matching warp replacing a plain fallback starts
-    /// the cross-fade; two warps of the same shape replace each other without
-    /// blending, because they are successive samples, not two materials.
+    /// Installs a live warp unless it is older than the glass on screen.
+    ///
+    /// A newer warp lands even when the shape moved on after it was baked. The
+    /// capture thread bakes on every tick, and a stale field's bands sit where
+    /// the shell used to be, so holding that bake back would leave the previous
+    /// shape's refraction on screen for the whole animation. When the backdrop
+    /// on screen is not the same field as the arriving one — a plain fallback,
+    /// or an earlier sample of a moving shell — the two cross-fade instead of
+    /// swapping.
     pub(super) fn install_live_warp(&mut self, backdrop: Arc<wallpaper::GlassBackdrop>, generation: u64) -> bool {
         let live = self.live_shape();
         let installed = self.glass.as_ref().map(|old| old.shape);
@@ -241,21 +328,15 @@ impl IslandView {
         }
     }
 
-    /// Whether the current morph is still far enough from its target that a
-    /// warp baked now would only ever be painted as the plain crop.
-    pub(super) fn settling(&self) -> bool {
-        motion_settling(self.shown.motion.as_ref(), self.live_shape())
-    }
-
     /// Re-warps the newest raw whenever only the shape moved — the desktop
     /// did not change, so WGC will not send a frame.
+    ///
+    /// This runs mid-morph too. The lens paints a warp on every frame and the
+    /// install path takes every newer bake, so waiting for the shape to settle
+    /// would leave one frozen sample of refraction on screen for the whole
+    /// animation. The queue keeps a single warp in flight and supersedes the
+    /// pending slot, so a moving shape cannot pile work up.
     pub(super) fn poll_warp(&mut self, cx: &mut Context<Self>) {
-        // A warp baked while the shape is still moving would be painted as the
-        // plain crop anyway. Wait until the morph is within the match epsilon,
-        // then bake once for the shape that will stay on screen.
-        if self.settling() {
-            return;
-        }
         let shape = self.live_shape();
         if self.live.is_live() {
             let Some(raw) = self.last_live_raw.clone() else {
@@ -418,6 +499,11 @@ impl IslandView {
             self.live_on = live;
             if !live {
                 self.restore_static_glass();
+                // The resting pair was baked for the live crop and is about to
+                // be thrown away with it. Ask the static poll to bake the
+                // wallpaper's three resting shapes on its next tick.
+                self.resting.clear();
+                self.glass_fingerprint = None;
                 return true;
             }
         }
@@ -427,12 +513,13 @@ impl IslandView {
         let now = millis_now();
         let wanted = self.state != IslandState::Line && !self.hidden && !self.exclusive;
         let shape = self.live_shape();
-        let settled = !self.settling();
         // Always keep the crop current while live, even when collapsed: the
         // prewarm session and the first expand both need a valid rect before
         // `wanted` ever turns true. Unchanged specs are a cheap comparison.
+        // The warp flag is unconditional: the lens refracts mid-morph, so a
+        // moving shape must not withhold the capture thread's bake.
         if let Some((x, y, width, height, scale)) = placed_stage(cx) {
-            if self.live.update_crop((x, y, width, height), scale, shape, settled) {
+            if self.live.update_crop((x, y, width, height), scale, shape, true) {
                 // Stale geometry cannot be re-warped: fall back to the wash
                 // until a frame with the new crop arrives. Clearing
                 // `static_glass` too lets the 2s poll rebuild the fallback
@@ -472,7 +559,15 @@ impl IslandView {
         self.apply_live(action, cx);
         let mut changed = false;
         if let Some(frame) = frame {
+            let raw = frame.raw.clone();
+            // Generation bumps on every captured frame. The resting warps only
+            // need a new bake when the crop itself moved; rebuilding them per
+            // frame clears the pair a morph is about to blend.
+            let crop_moved = self.last_live_raw.as_ref().is_none_or(|old| !old.same_geometry(&raw));
             self.last_live_raw = Some(frame.raw);
+            if crop_moved || self.resting.len() < 3 {
+                self.prebake_resting(&raw, WarpDest::Live, cx);
+            }
             if (self.glass_luma - frame.luma).abs() > f32::EPSILON {
                 changed = true; // the scrim follows the smoothed luma
             }
@@ -494,14 +589,26 @@ impl IslandView {
 /// What a freshly baked live warp does to the glass on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LiveInstall {
-    /// Baked for another shape, or older than the glass already installed.
+    /// Older than the glass already installed: the field on screen is fresher.
     Skip,
-    /// Same shape as what is on screen: replace it, never blend two samples.
+    /// The installed backdrop is the same field: replace it, never blend two
+    /// samples.
     Replace,
-    /// Resolves a plain fallback: cross-fade the refraction in.
+    /// The installed backdrop is a different field (a plain fallback, or a
+    /// shape the shell has since left): cross-fade rather than swap.
     Fade,
 }
 
+/// Decides what a freshly baked warp does to the glass on screen.
+///
+/// A warp older than the installed one is dropped: the field on screen is
+/// fresher. Anything newer is installed, even when the shape it was baked for
+/// is not the live shape. The capture thread bakes on every tick, morph or
+/// not, and a newer field tracking the shell beats the previous one, whose
+/// bands sit where the shell used to be; withholding those bakes was what left
+/// one stale refraction on screen for a whole animation. The two fields still
+/// cross-fade (`Fade`) when the installed backdrop is not the same field as the
+/// incoming one, so the swap never snaps.
 pub(super) fn live_install(
     baked: GlassShape,
     live: GlassShape,
@@ -509,19 +616,20 @@ pub(super) fn live_install(
     installed_generation: u64,
     installed: Option<GlassShape>,
 ) -> LiveInstall {
-    if !glass_optics::same_shape(baked, live) || generation < installed_generation {
+    if generation < installed_generation {
         return LiveInstall::Skip;
     }
-    match installed {
-        Some(old) if !glass_optics::same_shape(old, live) => LiveInstall::Fade,
-        _ => LiveInstall::Replace,
+    if let Some(old) = installed {
+        // One field means both: what is on screen was baked for the live shape
+        // and is the field now arriving. Anything else cross-fades rather than
+        // swapping.
+        let same_field =
+            glass_optics::same_shape(old, live) && glass_optics::same_shape(old, baked);
+        if !same_field {
+            return LiveInstall::Fade;
+        }
     }
-}
-
-pub(super) fn motion_settling(motion: Option<&Motion>, current: GlassShape) -> bool {
-    motion.is_some_and(|motion| {
-        !glass_optics::same_shape(current, GlassShape::from(island::resting(motion.to)))
-    })
+    LiveInstall::Replace
 }
 
 /// The stage in physical pixels, plus the DPI scale, captured on the UI thread.

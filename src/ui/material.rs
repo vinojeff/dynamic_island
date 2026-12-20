@@ -61,17 +61,17 @@ fn lens_opacity_for_height(height: f32) -> f32 {
 /// The refracted wallpaper under the shell, painted once at the root.
 ///
 /// The crop is warped on the producer side (`RawGlass::warp`); this only
-/// clips the shell out of the crop's natural rect. A backdrop baked for a
-/// different shape paints its plain twin instead (see [`lens_image`]), so a
-/// morph never shows the previous shape's refraction. `fading` is the plain
-/// backdrop that a newly matching warp has just replaced, plus the cross-fade
-/// progress — the refraction blends in so the landing never snaps. Empty when
-/// the opacity ramp or the fade says so; the fallback wash in [`layers`] takes
-/// over.
+/// clips the shell out of the crop's natural rect. Every backdrop that
+/// carries a warp paints its refraction, including mid-morph frames (see
+/// [`lens_image`]); `fading` is the previous refraction a newly matching warp
+/// has just replaced — not a flat crop — plus the cross-fade progress, so the
+/// landing never snaps. Empty when the opacity ramp or the fade says
+/// so; the fallback wash in [`layers`] takes over when no backdrop exists.
 pub(super) fn lens(
     shape: island::Morph,
     backdrop: Option<&Arc<wallpaper::GlassBackdrop>>,
     fading: Option<(&Arc<wallpaper::GlassBackdrop>, f32)>,
+    ends: Option<(&Arc<wallpaper::GlassBackdrop>, &Arc<wallpaper::GlassBackdrop>, f32)>,
 ) -> gpui_kit::Div {
     let height_opacity = lens_opacity_for_height(shape.height);
     // `chrome::paint` hands the tucked line to `line_glass`, which paints
@@ -81,6 +81,13 @@ pub(super) fn lens(
         return div().absolute().inset_0();
     }
     let mut base = div().absolute().inset_0().opacity(height_opacity);
+    // A morph whose two resting warps are already baked blends those, so the
+    // edge is bent for the shape it is leaving and the shape it is reaching
+    // before the shell moves. The live frame is not used for that blend.
+    if let Some((from, to, t)) = ends {
+        base = base.child(lens_canvas(Arc::clone(from), shape, 1.0 - t));
+        return base.child(lens_canvas(Arc::clone(to), shape, t));
+    }
     let (fading_backdrop, t) = match fading {
         Some((old, t)) if t < 1.0 => (Some(Arc::clone(old)), t),
         _ => (None, 1.0),
@@ -115,15 +122,21 @@ fn lens_canvas(
     )
 }
 
-/// The image a backdrop contributes under `shape`.
+/// The image a backdrop contributes under the live shell.
 ///
-/// A warp baked for `shape` is painted as-is. Any other shape gets the plain
-/// crop: the baked displacement would otherwise land at the old edge, and
-/// scaling the old shell onto the new one smears those bands across the
-/// panel — the ghost of the previous shape. The plain crop is the desktop, so
-/// a morph looks like clear glass until the matching warp lands.
-fn lens_image(backdrop: &wallpaper::GlassBackdrop, shape: GlassShape) -> &Arc<RenderImage> {
-    if glass_optics::same_shape(backdrop.shape, shape) { &backdrop.image } else { &backdrop.flat }
+/// A backdrop always carries the refraction baked for its own
+/// `backdrop.shape`, so that image is painted as-is. The live shape no longer
+/// selects the plain crop: swapping it in mid-morph was the clear-glass flash
+/// this module exists to avoid. The displacement lives inside the baked
+/// shell, so a frame that is one sample stale can move those bands a few
+/// pixels — a morph keeps refracting, which reads as glass where flat reads as
+/// a hole. `flat` is only for a backdrop that carries no warp at all.
+fn lens_image(backdrop: &wallpaper::GlassBackdrop) -> &Arc<RenderImage> {
+    if glass_optics::same_shape(backdrop.shape, GlassShape::ZERO) {
+        &backdrop.flat
+    } else {
+        &backdrop.image
+    }
 }
 
 /// One clipped draw: the current shell out of the crop, in stage pixels.
@@ -145,7 +158,7 @@ fn paint_backdrop(
         to_bounds(shell, origin),
         to_bounds(natural, origin),
         Corners::all(px(shape.radius)),
-        Arc::clone(lens_image(backdrop, shape)),
+        Arc::clone(lens_image(backdrop)),
         0,
         false,
     );
@@ -250,34 +263,57 @@ mod tests {
         assert!(lens_opacity_for_height(9.0) < lens_opacity_for_height(11.0));
     }
 
-    /// Regression: a warp's displacement lives *inside* the shell it was baked
-    /// for. Painting that warp under a morphing shell used to scale the baked
-    /// panel onto the live one, which stretched the previous shape's edge
-    /// bands into a ghost across the panel. Every mismatch must fall back to
-    /// the plain crop, which sits pixel-exact on the desktop.
+    fn backdrop_warped_as_card() -> wallpaper::GlassBackdrop {
+        let mut baked = (*backdrop()).clone();
+        baked.shape = GlassShape::from(island::resting(IslandState::Card));
+        baked
+    }
+
+    /// The lens must not swap in the plain crop while the shell is between
+    /// rest shapes: the flat image was the clear-glass flash mid-morph. Any
+    /// backdrop that carries a warp paints its refraction, whatever shape the
+    /// live shell currently has.
     #[test]
-    fn a_warp_baked_for_another_shape_paints_the_plain_crop() {
+    fn lens_image_stays_refracted_while_shape_moves() {
+        let baked = backdrop_warped_as_card();
+        let live = GlassShape {
+            width: baked.shape.width + 4.0,
+            height: baked.shape.height,
+            radius: baked.shape.radius,
+        };
+        assert!(
+            !glass_optics::same_shape(baked.shape, live),
+            "the live shape must be a mismatch"
+        );
+        assert!(
+            Arc::ptr_eq(lens_image(&baked), &baked.image),
+            "a moving shape still paints the warp"
+        );
+    }
+
+    /// The plain crop is the desktop, so a backdrop without a warp paints it
+    /// pixel-exact. Every backdrop that *was* baked paints its refraction
+    /// instead, whatever shell it is under; the sub-pixel comparison is
+    /// `same_shape`'s job, not the paint path's.
+    #[test]
+    fn only_an_unwarped_backdrop_paints_the_plain_crop() {
         let card = GlassShape::from(island::resting(IslandState::Card));
         let capsule = GlassShape::from(island::resting(IslandState::Capsule));
         assert_ne!(card, capsule, "the two states must differ for this test");
         let mut baked = (*backdrop()).clone();
         baked.shape = capsule;
         assert!(
-            Arc::ptr_eq(lens_image(&baked, capsule), &baked.image),
-            "the baked shape paints its refraction"
+            Arc::ptr_eq(lens_image(&baked), &baked.image),
+            "a warp baked for another shape still paints its refraction"
+        );
+        let unwarped = backdrop();
+        assert!(
+            glass_optics::same_shape(unwarped.shape, GlassShape::ZERO),
+            "the fixture must carry no warp"
         );
         assert!(
-            Arc::ptr_eq(lens_image(&baked, card), &baked.flat),
-            "a stale shape must paint the plain crop, never a scaled warp"
-        );
-        // An in-between morph frame is a mismatch too: any scaling moves the
-        // bands, so only a (sub-pixel) shape match may paint the warp.
-        let growing = GlassShape { width: 400.0, height: 200.0, radius: 22.0 };
-        assert!(Arc::ptr_eq(lens_image(&baked, growing), &baked.flat));
-        let nudged = GlassShape { width: capsule.width + 0.2, ..capsule };
-        assert!(
-            Arc::ptr_eq(lens_image(&baked, nudged), &baked.image),
-            "a sub-pixel difference is still this warp"
+            Arc::ptr_eq(lens_image(&unwarped), &unwarped.flat),
+            "a backdrop with no warp paints the plain crop"
         );
     }
 
@@ -290,7 +326,7 @@ mod tests {
         let measured = Rc::new(Cell::new((0.0f32, 0.0f32)));
         let image = backdrop();
         let slot = Rc::clone(&measured);
-        let lens = super::lens(island::resting(IslandState::Card), Some(&image), None)
+        let lens = super::lens(island::resting(IslandState::Card), Some(&image), None, None)
             .on_children_prepainted(move |children, _, _| {
                 if let Some(bounds) = children.last() {
                     slot.set((f32::from(bounds.size.width), f32::from(bounds.size.height)));

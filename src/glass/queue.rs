@@ -83,6 +83,16 @@ impl WarpQueue {
         self.in_flight = Some(request.clone());
     }
 
+    /// A ticket for a warp that runs beside the single in-flight slot.
+    ///
+    /// Resting-end prebakes must not occupy that slot, or they would delay the
+    /// warp of the crop that is actually on screen. [`Self::finish`] installs
+    /// a side ticket because it is newer than whatever was in flight.
+    pub(crate) fn side_ticket(&mut self) -> u64 {
+        self.ticket = self.ticket.wrapping_add(1);
+        self.ticket
+    }
+
     /// Clears the in-flight slot. Returns `true` when this warp is still the
     /// newest one and may install.
     pub(crate) fn finish(&mut self, request: &WarpRequest) -> bool {

@@ -47,9 +47,9 @@ use super::machine::backoff_after;
     fn update_crop_carries_the_warp_flag_without_reporting_geometry() {
         let mut live = LiveGlass::new();
         assert!(live.update_crop((100, 0, 420, 360), 1.0, card_shape(), false));
-        assert!(!live.spec.lock().unwrap().warp, "a moving morph does not warp");
+        assert!(!live.spec.lock().unwrap().warp, "a shape-less crop withholds the bake");
         assert!(!live.update_crop((100, 0, 420, 360), 1.0, card_shape(), true));
-        assert!(live.spec.lock().unwrap().warp, "a settled shape warps again");
+        assert!(live.spec.lock().unwrap().warp, "a known shape warps, moving or not");
     }
 
     #[test]
